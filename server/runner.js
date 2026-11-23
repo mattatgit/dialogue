@@ -107,7 +107,11 @@ class Runner extends EventEmitter {
     this.lines = [];
     this.partial = '';
     const attempt = this.run().catch(async (error) => {
-      const child = this.child; if (child) { await this.killGroup(child); await child.workerFinished; }
+      const child = this.child;
+      if (child) {
+        await this.killGroup(child);
+        try { await child.workerFinished; } catch (cleanupError) { error = cleanupError; }
+      }
       this.releaseOwnership();
       // stop() during startup already owns the state; otherwise leave the
       // failure visible but let a later start() try again.
@@ -137,7 +141,10 @@ class Runner extends EventEmitter {
     const boundary = await fsp.realpath(this.dir);
     const root = await fsp.realpath(path.resolve(this.dir, this.recipe.root));
     if (!inside(root, boundary)) throw this.fail('The preview root leaves its working copy.', 'recipe');
-    if (this.recipe.kind === 'static') return this.runStatic(root);
+    if (this.recipe.kind === 'static') {
+      await this.runtime?.mac?.admit('preview', { cwd: root }, { workspaceRoot: this.dir });
+      return this.runStatic(root);
+    }
     await this.install(root);
     // stop() during install bumps the generation; do not go on to launch.
     if (this.generation !== generation) throw this.fail('Stopped during install.', 'install');
@@ -200,12 +207,14 @@ class Runner extends EventEmitter {
     this.target = { kind: 'server', host, port };
     this.setState('ready');
     exited.then(async ({ code, signal }) => {
-      await child.workerFinished; this.releaseOwnership();
+      let cleanupError;
+      try { await child.workerFinished; } catch (error) { cleanupError = error; }
+      this.releaseOwnership();
       if (this.child !== child) return; // stop() already took over
       this.child = null;
       this.target = null;
       this.starting = null;
-      this.error = this.fail(child.workerRecord ? workerMessage(child.workerRecord) : `Dev server exited unexpectedly (${signal || code}).`, 'start', code);
+      this.error = cleanupError || this.fail(child.workerRecord ? workerMessage(child.workerRecord) : `Dev server exited unexpectedly (${signal || code}).`, 'start', code);
       this.setState('crashed', { error:this.error });
     });
   }

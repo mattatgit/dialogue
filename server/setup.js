@@ -235,7 +235,7 @@ class PreviewSetup extends EventEmitter {
           env: { ...process.env, ...this.env, ...agent.ompEnv() },
           stdio: ['ignore', 'pipe', 'pipe'],
         }, { kind: 'agent', attribution:{project:slug,phase:'setup-agent'}, home: agent.ompEnv().HOME, signal: agent.abort?.signal });
-      return await new Promise((resolve) => {
+      return await new Promise((resolve, reject) => {
         const timer = setTimeout(() => { child.workerReason = 'timeout'; killWorker(child, 'SIGKILL'); }, AGENT_TIMEOUT_MS);
         let output = '';
         const collect = (chunk) => {
@@ -245,7 +245,15 @@ class PreviewSetup extends EventEmitter {
         child.stdout.on('data', collect);
         child.stderr.on('data', collect);
         child.on('error', (error) => { clearTimeout(timer); resolve({ exitCode: -1, output: `${output}\n${error.message}` }); });
-        child.on('close', async (code,signal) => { clearTimeout(timer); await child.workerFinished; const error = code !== 0 ? (child.workerRecord ? workerMessage(child.workerRecord) : `Agent stopped (${signal || code}).`) : null; if(error) await this.log(slug,error); resolve({ exitCode: code ?? -1, output, error }); });
+        child.on('close', async (code, signal) => {
+          clearTimeout(timer);
+          try {
+            await child.workerFinished;
+            const error = code !== 0 ? (child.workerRecord ? workerMessage(child.workerRecord) : `Agent stopped (${signal || code}).`) : null;
+            if (error) await this.log(slug, error);
+            resolve({ exitCode: code ?? -1, output, error });
+          } catch (error) { reject(error); }
+        });
       });
     } finally {
       if (moved) await fsp.rename(hidden, envFile).catch(() => {});

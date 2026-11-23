@@ -30,20 +30,32 @@ class MacWorkers {
     this.sources = sources;
   }
   requireSource(source) {
-    if (!this.sources.has(source) || (path.isAbsolute(source) && fs.realpathSync(source) !== source)) {
+    if (!this.sources.has(source) || (path.isAbsolute(source) && (!fs.existsSync(source) || fs.realpathSync(source) !== source))) {
       throw new WorkerError('This repository requires explicit local trust before Dialogue can open it.', 403);
     }
   }
   async checkMirror(mirror, expectedSource) {
-    const { stdout } = await exec('git', ['config', '--file', path.join(mirror, 'config'), '--get', 'remote.origin.url']);
-    const source = stdout.trimEnd();
+    const config = path.join(mirror, 'config');
+    if (fs.realpathSync(config) !== config) throw new WorkerError('The repository mirror must use its own Git configuration.', 403);
+    const { stdout } = await exec('git', ['config', '--null', '--file', config, '--get-all', 'remote.origin.url']);
+    const origins = stdout.split('\0');
+    if (origins.length !== 2 || origins[1]) throw new WorkerError('The mirror must have exactly one trusted repository origin.', 403);
+    const source = origins[0];
     this.requireSource(source);
     if (expectedSource && source !== expectedSource) throw new WorkerError('The existing working copy belongs to a different repository.', 409);
   }
   async admit(kind, options, policy) {
-    if (!['agent','install','preview','terminal'].includes(kind)) return;
     const cwd = fs.realpathSync(options.cwd);
-    const work = fs.realpathSync(policy.sourceRoot || policy.workspaceRoot || options.cwd);
+    if (['browser','provider','control'].includes(kind)) {
+      // Service helpers have app-selected binaries and private scratch directories.
+      for (const dir of [path.resolve(options.cwd), cwd]) {
+        const area = path.relative(this.data, dir).split(path.sep)[0];
+        if (['workspaces','setup','repos'].includes(area)) throw new WorkerError('Service helpers cannot run inside a project.', 403);
+      }
+      return;
+    }
+    const work = path.resolve(policy.sourceRoot || policy.workspaceRoot || options.cwd);
+    if (work !== fs.realpathSync(work) || cwd !== path.resolve(options.cwd)) throw new WorkerError('The working copy must use its canonical directory.', 403);
     if (policy.sourceRoot) {
       if (kind !== 'agent' || !policy.readOnlyWorkspace || path.dirname(cwd) !== path.join(this.data,'workspaces','.read-only')) throw Error('Invalid discussion directory.');
     } else if (cwd !== work && !cwd.startsWith(work + path.sep)) throw Error('Worker directory is outside the working copy.');
@@ -56,6 +68,8 @@ class MacWorkers {
     const gitdir = entry && fs.realpathSync(path.resolve(work, entry[1]));
     if (!gitdir || path.dirname(gitdir) !== path.join(mirror, 'worktrees') ||
         fs.realpathSync(fs.readFileSync(path.join(gitdir,'gitdir'),'utf8').trimEnd()) !== gitfile) throw Error('Working copy is outside its registered mirror.');
+    const common = fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trimEnd();
+    if (fs.realpathSync(path.resolve(gitdir, common)) !== mirror) throw new WorkerError('Git points to a different repository mirror.', 403);
     await this.checkMirror(mirror);
   }
   claim() {

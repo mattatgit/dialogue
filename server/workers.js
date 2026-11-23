@@ -294,6 +294,7 @@ class Workers {
     }
   }
   async spawn(bin, args, options, policy = {}) {
+    if (this.cleanupError) throw this.cleanupError;
     if (this.stopping || !this.ready) throw new WorkerError('The worker runtime is not ready.');
     const kind = policy.kind || 'agent';
     const closingPreview = (this.isolated || this.mac) && kind === 'preview' && [...this.children].some(c => c.workerKind === 'preview' && c.workerClosing);
@@ -376,7 +377,14 @@ class Workers {
         if (this.isolated) await this.execute(this.config.systemctl, ['--user','reset-failed',unit], {env:this.supervisorEnv(),timeout:1000}).catch(() => {});
         if (this.mac) {
           try { await child.verifyMacRelease(); }
-          catch (error) { this.ready = false; this.budget.close(); failCleanup(error); return; }
+          catch (error) {
+            this.ready = false; this.budget.close();
+            this.cleanupError = new WorkerError(`Could not verify Mac worker cleanup for ${unit}. Quit and reopen Dialogue. If startup still fails, keep the worker registry and inspect the server log.`);
+            console.error(this.cleanupError.message, error.message);
+            record.outcome = 'cleanup-failed'; record.cleanupError = this.cleanupError.message;
+            await save().catch(err => console.error('Could not save worker cleanup failure:', err.message));
+            this.children.delete(child); release(); failCleanup(this.cleanupError); return;
+          }
         } else if (!this.isolated && Number.isInteger(child.pid)) { try { process.kill(-child.pid,'SIGKILL'); } catch {} }
         release(); this.children.delete(child); finishCleanup();
       };

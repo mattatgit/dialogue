@@ -36,9 +36,20 @@ test('Mac worker admission checks the actual linked worktree and repository orig
   await fs.mkdir(origin);
   await fs.writeFile(path.join(work,'.git'),'gitdir: '+gitdir+'\n');
   await fs.writeFile(path.join(gitdir,'gitdir'),path.join(work,'.git')+'\n');
+  await fs.writeFile(path.join(gitdir,'commondir'),'../..\n');
   const mac = new MacWorkers(root,new Set([origin]));
   await exec('git',['-C',mirror,'config','remote.origin.url',origin]);
   await mac.admit('preview',{cwd:work},{workspaceRoot:work});
+  const alias = path.join(root,'workspaces','alias');
+  await fs.symlink(work,alias);
+  await assert.rejects(mac.admit('agent',{cwd:alias},{}), /canonical/);
+  for (const kind of ['browser','provider','control']) await assert.rejects(mac.admit(kind,{cwd:work},{}), /inside a project/);
+  await fs.writeFile(path.join(gitdir,'commondir'),origin);
+  await assert.rejects(mac.admit('agent',{cwd:work},{}), /different repository mirror/);
+  await fs.writeFile(path.join(gitdir,'commondir'),'../..\n');
+  await exec('git',['-C',mirror,'config','--add','remote.origin.url',origin]);
+  await assert.rejects(mac.admit('preview',{cwd:work},{}), /exactly one/);
+  await exec('git',['-C',mirror,'config','--replace-all','remote.origin.url',origin]);
   await assert.rejects(mac.admit('install',{cwd:root},{workspaceRoot:work}));
   await assert.rejects(mac.admit('agent',{cwd:root},{sourceRoot:work,readOnlyWorkspace:true}));
   await exec('git',['-C',mirror,'config','remote.origin.url',origin+'-other']);
@@ -46,6 +57,27 @@ test('Mac worker admission checks the actual linked worktree and repository orig
 });
 
 const native = process.platform === 'darwin' && process.env.DIALOGUE_TEST_MAC_LAUNCHD === '1';
+test('unverified Mac cleanup stops admission and preserves an actionable failure record', async t => {
+  const data = await fs.mkdtemp(path.join(os.tmpdir(), 'dialogue-cleanup-record-'));
+  t.after(() => fs.rm(data, {recursive:true, force:true}));
+  const runtime = new Workers({dataRoot:data, appRoot:process.cwd(), config:workerConfig({})});
+  runtime.mac = {
+    admit: async () => {},
+    spawn(bin, args, options) {
+      const child = spawn(bin, args, options);
+      child.verifyMacRelease = async () => { throw Error('simulated unverifiable release'); };
+      return child;
+    },
+    close() {}
+  };
+  const child = await runtime.spawn(process.execPath, ['-e',''], {cwd:data}, {kind:'control'});
+  await assert.rejects(child.workerFinished, /Quit and reopen/);
+  const record = JSON.parse(await fs.readFile(path.join(data,'workers','records',child.workerRecord.id+'.json')));
+  assert.equal(record.outcome, 'cleanup-failed');
+  await assert.rejects(runtime.spawn(process.execPath, [], {cwd:data}, {kind:'control'}), /Quit and reopen/);
+  await runtime.shutdown();
+});
+
 test('Mac startup safely retires an inactive registration and refuses an identically labelled foreign job', {skip:!native}, async t => {
   const data = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'dialogue-mac-launchd-')));
   t.after(() => fs.rm(data,{recursive:true,force:true}));

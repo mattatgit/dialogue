@@ -338,7 +338,7 @@ class AgentAuth extends EventEmitter {
         clearTimeout(timer);
         resolve({ code, stdout, stderr, timedOut });
       });
-    });
+    }).then(async result => { await child.workerFinished; return result; });
   }
 
   async probe() {
@@ -423,6 +423,7 @@ class AgentAuth extends EventEmitter {
         return await fn(rpc);
       } finally {
         rpc.close();
+        if (this.runtime?.mac) await rpc.child.workerFinished;
       }
     });
   }
