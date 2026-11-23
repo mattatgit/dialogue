@@ -1,0 +1,102 @@
+// Trusted projects run as the logged-in Mac user. launchd owns each worker group.
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn, execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { DatabaseSync } = require('node:sqlite');
+const { WorkerError } = require('./workers.js');
+const exec = promisify(execFile);
+const python = '/usr/bin/python3';
+const helper = path.join(__dirname, 'macos_worker.py');
+const helperEnv = { PATH: '/usr/bin:/bin', LANG: 'C' };
+
+function trustedSources(env, platform) {
+  if (!['development','test'].includes(env.DIALOGUE_MODE) || platform !== 'darwin' || !['localhost','127.0.0.1','::1'].includes(env.HOST || '127.0.0.1') ||
+      !['localhost','127.0.0.1','[::1]'].includes(new URL(env.DIALOGUE_ORIGIN || 'http://localhost').hostname)) {
+    throw Error('Trusted Mac workers require explicit development/test mode on macOS and a loopback server and origin.');
+  }
+  let sources;
+  try { sources = JSON.parse(env.DIALOGUE_MAC_TRUSTED_REPOS || 'null'); } catch {}
+  if (!Array.isArray(sources) || !sources.length || !sources.every(s => typeof s === 'string' && s.trim() === s &&
+      (path.isAbsolute(s) || /^https:\/\/[^\s]+$/.test(s) || /^git@[^:\s]+:[^\s]+$/.test(s)) && !s.includes('*'))) {
+    throw Error('Set DIALOGUE_MAC_TRUSTED_REPOS to a JSON array of exact trusted repository paths or URLs.');
+  }
+  return new Set(sources);
+}
+
+class MacWorkers {
+  constructor(dataRoot, sources) {
+    this.data = dataRoot;
+    this.sources = sources;
+  }
+  requireSource(source) {
+    if (!this.sources.has(source) || (path.isAbsolute(source) && fs.realpathSync(source) !== source)) {
+      throw new WorkerError('This repository requires explicit local trust before Dialogue can open it.', 403);
+    }
+  }
+  async checkMirror(mirror, expectedSource) {
+    const { stdout } = await exec('git', ['config', '--file', path.join(mirror, 'config'), '--get', 'remote.origin.url']);
+    const source = stdout.trimEnd();
+    this.requireSource(source);
+    if (expectedSource && source !== expectedSource) throw new WorkerError('The existing working copy belongs to a different repository.', 409);
+  }
+  async admit(kind, options, policy) {
+    if (!['agent','install','preview','terminal'].includes(kind)) return;
+    const cwd = fs.realpathSync(options.cwd);
+    const work = fs.realpathSync(policy.sourceRoot || policy.workspaceRoot || options.cwd);
+    if (policy.sourceRoot) {
+      if (kind !== 'agent' || !policy.readOnlyWorkspace || path.dirname(cwd) !== path.join(this.data,'workspaces','.read-only')) throw Error('Invalid discussion directory.');
+    } else if (cwd !== work && !cwd.startsWith(work + path.sep)) throw Error('Worker directory is outside the working copy.');
+    const [area, slug, ref, ...tail] = path.relative(this.data, work).split(path.sep);
+    if (!['workspaces','setup'].includes(area) || !slug || !ref || tail.length) throw Error('A trusted Mac worker requires a Dialogue working copy.');
+    const gitfile = path.join(work,'.git');
+    if (!fs.lstatSync(gitfile).isFile()) throw Error('Expected a linked working copy.');
+    const entry = /^gitdir: ([^\r\n]+)$/.exec(fs.readFileSync(gitfile, 'utf8').trimEnd());
+    const mirror = path.join(this.data, 'repos', slug + '.git');
+    const gitdir = entry && fs.realpathSync(path.resolve(work, entry[1]));
+    if (!gitdir || path.dirname(gitdir) !== path.join(mirror, 'worktrees') ||
+        fs.realpathSync(fs.readFileSync(path.join(gitdir,'gitdir'),'utf8').trimEnd()) !== gitfile) throw Error('Working copy is outside its registered mirror.');
+    await this.checkMirror(mirror);
+  }
+  claim() {
+    if (this.lock) return;
+    this.data = fs.realpathSync(this.data);
+    this.root = path.join(this.data, 'workers', 'macos');
+    fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    const st = fs.lstatSync(this.root);
+    if (fs.realpathSync(this.root) !== this.root || st.uid !== process.getuid() || st.mode & 0o077) throw Error('Mac worker registry must be a private owned directory.');
+    // SQLite releases this exclusive application lease in the kernel on death.
+    this.lock = new DatabaseSync(path.join(this.root, 'instance.sqlite'));
+    try {
+      this.lock.exec('BEGIN IMMEDIATE');
+    } catch (error) { this.close(); throw error; }
+  }
+  async start() {
+    this.claim();
+    try { await this.invoke('recover'); }
+    catch (error) { this.close(); throw error; }
+  }
+  invoke(role, ...args) {
+    return exec(python, ['-I',helper,role,this.root,...args], {env:helperEnv, timeout:12000});
+  }
+  spawn(bin,args,options,id) {
+    const io = Array.isArray(options.stdio) ? [...options.stdio] : Array(3).fill(options.stdio || 'pipe');
+    const leaseIndex = io.length;
+    const request = JSON.stringify({bin,args,cwd:options.cwd,env:options.env || process.env}) + '\n';
+    if (Buffer.byteLength(request) > 8 * 1024 * 1024) throw new WorkerError('The Mac worker request exceeds 8 MiB.');
+    const job = path.join(this.root,id);
+    fs.mkdirSync(job, {mode:0o700});
+    const child = spawn(python, ['-I',helper,'bridge',this.root,id,String(leaseIndex)], {env:helperEnv, stdio:[...io,'pipe'], detached:true});
+    const lease = child.stdio[leaseIndex];
+    lease.on('error', () => {}); // A closing owner can race cancellation.
+    lease.write(request);
+    child.workerStop = () => { child.workerClosing = true; lease.destroy(); };
+    child.verifyMacRelease = async () => {
+      lease.destroy();
+      if (fs.existsSync(job)) await this.invoke('recover',id);
+    };
+    return child;
+  }
+  close() { this.lock?.close(); this.lock = null; }
+}
+module.exports = { MacWorkers, trustedSources };

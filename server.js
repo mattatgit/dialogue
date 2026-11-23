@@ -40,6 +40,8 @@ const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 4173);
 fs.mkdirSync(path.resolve(process.env.DIALOGUE_DATA || path.join(ROOT, '.dialogue-data')), { recursive: true, mode: 0o700 });
 const DATA_ROOT = fs.realpathSync(path.resolve(process.env.DIALOGUE_DATA || path.join(ROOT, '.dialogue-data')));
+const workers = new Workers({ dataRoot: DATA_ROOT, appRoot: ROOT, config: workerConfig() });
+workers.mac?.claim();
 const identityContext = new AsyncLocalStorage();
 const accountsConfig = accountConfig();
 const accounts = new Accounts({ dataRoot: DATA_ROOT, config: accountsConfig, sendMail: mailer(accountsConfig, DATA_ROOT) });
@@ -94,7 +96,6 @@ class HttpError extends Error {
   }
 }
 
-const workers = new Workers({ dataRoot: DATA_ROOT, appRoot: ROOT, config: workerConfig() });
 const agentAuth = new AccountAgents({ accounts, context: identityContext, dataRoot: DATA_ROOT, appRoot: ROOT, runtime: workers });
 const terminals = new TerminalManager({ appRoot: ROOT, agentAuth, runtime: workers, activityRoot: ACTIVITY_ROOT });
 // Open terminals keep the model they started with; new connections pick up
@@ -262,6 +263,7 @@ class CloneError extends HttpError {
 async function repoFor(project, { signal } = {}) {
   const source = (await catalog.snapshot()).sources.find(s => s.keySlug === (project.keySlug || project.slug));
   if (source && source.url !== project.repo.url) project = { ...project, repo: { ...project.repo, url: source.url } };
+  workers.mac?.requireSource(project.repo.url);
   let repo = repos.get(project.slug);
   if (repo && repo.url !== project.repo.url) { repos.delete(project.slug); repo = null; }
   if (!repo) {
@@ -275,6 +277,7 @@ async function repoFor(project, { signal } = {}) {
     });
     if (project.buildId) repo.fallbackRecipe = async () => (await catalog.snapshot()).builds.find(b => b.id === project.buildId)?.previewRecipe || null;
     repo.ready = (async () => {
+      if (workers.mac && fs.existsSync(path.join(repo.bareDir, 'HEAD'))) await workers.mac.checkMirror(repo.bareDir, repo.url);
       // Key generation is local and cheap; a failed host-key scan (offline)
       // must not block browsing, so it only disables pushing for now.
       try {
@@ -295,6 +298,7 @@ async function repoFor(project, { signal } = {}) {
     await repo.ready;
   } catch (error) {
     repos.delete(project.slug);
+    if (error instanceof WorkerError) throw error;
     const stderr = error.stderr || error.message || '';
     throw new CloneError(project, repo, classifyPushError(stderr), stderr.trim() || 'Could not clone the repository.');
   }
@@ -1147,8 +1151,12 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-ensureData()
-  .then(() => workers.assertReady())
+const initialize = async () => {
+  if (workers.mac) await workers.assertReady();
+  await ensureData();
+  if (!workers.mac) await workers.assertReady();
+};
+initialize()
   .then(() => {
     server.listen(PORT, HOST, () => {
       console.log(`Dialogue local server running at http://${HOST}:${PORT}`);

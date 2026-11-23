@@ -87,12 +87,12 @@ class PreviewRenderer {
   }
 
   async render(url, files) {
-    if (!this.runtime && (process.env.DIALOGUE_MODE === 'production' || process.env.NODE_ENV === 'production')) throw new PreviewError('Production screenshots require the isolated worker runtime.');
+    if (!this.runtime && (process.env.DIALOGUE_WORKER_MODE === 'macos-trusted' || process.env.DIALOGUE_MODE === 'production' || process.env.NODE_ENV === 'production')) throw new PreviewError('Screenshots require the configured worker runtime.');
     const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'dialogue-preview-'));
     try {
       const out = path.join(tmp, 'shot.png');
       const args = [
-        '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check',
+        '--headless=new', ...(this.runtime?.mac ? [] : ['--no-sandbox']), '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check',
         `--user-data-dir=${path.join(tmp, 'profile')}`, `--window-size=${WIDTH},${HEIGHT}`, `--screenshot=${out}`,
         '--virtual-time-budget=5000', url
       ];

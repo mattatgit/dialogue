@@ -124,6 +124,26 @@ This is a required target check, not an instruction for the Build chat to deploy
 
 Also verify that killing/restarting the app/check parent service leaves no associated worker scopes, and that the app recovers after low-disk/worker-cleanup failure with an explicit restart. Test both actual members signing in to their own provider, structured edits in separate copies, live preview/HMR, terminal reconnect, read-only handoff, version publication, service restart, and a consistent encrypted **application** restore. Local success, infrastructure backups and a TLS-ready setup page do not replace these checks.
 
+## Trusted projects on a local Mac
+
+On a logged-in Mac with Command Line Tools, start Dialogue from its normal development shell. Set the repository list yourself before starting. Use the canonical absolute path of a local Git source or its exact configured HTTPS or SSH clone URL. Trust applies to that repository's branches and build scripts.
+
+```sh
+export DIALOGUE_MODE=development
+export DIALOGUE_WORKER_MODE=macos-trusted
+export DIALOGUE_MAC_TRUSTED_REPOS='["/absolute/path/to/trusted-origin.git"]'
+export HOST=127.0.0.1
+npm start
+```
+
+Each new repository needs explicit approval in that list and a restart. Dialogue checks the source before opening the project and checks the linked worktree, its mirror and the mirror's origin before launching project commands. Use a dedicated data directory when evaluating this mode. A second supervised instance using the same data directory fails before loading application state. The normal hosted configuration continues to require Linux isolation.
+
+Dialogue passes each job's streams and environment to a temporary launchd job over a private lease. Worker commands and credentials stay out of its plist. When Dialogue exits, the lease closes. When the owner exits, launchd reclaims its process group. A release check confirms that the group and registration have disappeared. On restart, Dialogue reconciles this data directory's remaining registrations before recovering requests and serving the UI. A conflicting registration or unverifiable group stops admission. The recorded group number is used only to observe release. Leave the private registry under `workers/macos` intact if startup reports a cleanup error.
+
+This mode runs project code with the privileges of the logged-in user. Use foreground commands for installs, agents and previews. A process that creates a separate process group or session can outlive the job. Deliberately detached listeners reproduced that limitation. Memory reservations coordinate Dialogue's own scheduling. Enforcement of filesystem isolation and hard resource ceilings belongs to the hosted Linux backend. No persistent login item is installed.
+
+To run the application suite with the additional native registration test, use `DIALOGUE_TEST_MAC_LAUNCHD=1 npm test` on a logged-in Mac.
+
 ## References
 
 - [Bubblewrap policy and namespace options](https://github.com/containers/bubblewrap/blob/main/bwrap.xml)

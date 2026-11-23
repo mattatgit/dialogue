@@ -32,9 +32,10 @@ function integer(value, fallback, min, max, name) {
 function workerConfig(env = process.env, platform = process.platform) {
   const production = env.DIALOGUE_MODE === 'production' || env.NODE_ENV === 'production';
   const mode = env.DIALOGUE_WORKER_MODE || (production ? 'isolated' : 'direct');
-  if (!['direct', 'isolated'].includes(mode) || (production && mode !== 'isolated')) throw new WorkerError('Production requires isolated workers.', 500);
+  if (!['direct', 'isolated', 'macos-trusted'].includes(mode) || (production && mode !== 'isolated')) throw new WorkerError('Production requires isolated workers.', 500);
   if (mode === 'isolated' && platform !== 'linux') throw new WorkerError('Isolated workers require Linux namespaces and systemd.', 500);
   const config = { isolated: mode === 'isolated',
+    macSources: mode === 'macos-trusted' ? require('./macos-workers.js').trustedSources(env, platform) : null,
     budget: integer(env.DIALOGUE_WORKER_BUDGET_MB, 2048, 1280, 16384, 'worker memory budget'),
     sliceMiB: integer(env.DIALOGUE_WORKER_SLICE_MB, 2304, 1536, 16640, 'worker slice ceiling'),
     profiles: Object.fromEntries(Object.entries(PROFILES).map(([kind, profile]) => [kind, { ...profile, ...(kind === 'browser' ? { seconds: integer(env.DIALOGUE_WORKER_BROWSER_SECONDS, profile.seconds, 30, 180, 'browser lifetime') } : {}), memory: integer(env[`DIALOGUE_WORKER_${kind.toUpperCase()}_MB`], profile.memory, 128, 8192, `${kind} memory limit`) }])),
@@ -111,6 +112,7 @@ function killProcessGroup(child, signal) {
 }
 async function spawnWorker(runtime, bin, args, options, policy = {}) {
   if (runtime) return runtime.spawn(bin, args, options, policy);
+  if (process.env.DIALOGUE_WORKER_MODE === 'macos-trusted') throw new WorkerError('The trusted Mac worker runtime is required.');
   if (process.env.DIALOGUE_MODE === 'production' || process.env.NODE_ENV === 'production') throw new WorkerError('An isolated worker runtime is required.');
   return spawn(bin, args, options);
 }
@@ -133,7 +135,8 @@ class Workers {
   constructor({ dataRoot, appRoot, config = workerConfig(), execute = exec, spawnProcess = spawn }) {
     this.dataRoot = path.resolve(dataRoot); this.appRoot = path.resolve(appRoot); this.config = config;
     this.execute = execute; this.spawnProcess = spawnProcess; this.budget = new WorkerBudget(config);
-    this.previewOwners = new Map(); this.children = new Set(); this.ready = !config.isolated; this.stopping = false;
+    this.mac = config.macSources && new (require('./macos-workers.js').MacWorkers)(this.dataRoot, config.macSources);
+    this.previewOwners = new Map(); this.children = new Set(); this.ready = !config.isolated && !this.mac; this.stopping = false;
   }
   get isolated() { return this.config.isolated; }
   async directory(prefix) {
@@ -291,14 +294,15 @@ class Workers {
     }
   }
   async spawn(bin, args, options, policy = {}) {
-    if (this.stopping || (this.isolated && !this.ready)) throw new WorkerError('The isolated worker runtime is not ready.');
+    if (this.stopping || !this.ready) throw new WorkerError('The worker runtime is not ready.');
     const kind = policy.kind || 'agent';
-    const closingPreview = this.isolated && kind === 'preview' && [...this.children].some(c => c.workerKind === 'preview' && c.workerClosing);
+    const closingPreview = (this.isolated || this.mac) && kind === 'preview' && [...this.children].some(c => c.workerKind === 'preview' && c.workerClosing);
     const release = await this.budget.acquire(kind, { signal: policy.signal, wait: closingPreview || !['preview', 'terminal'].includes(kind) });
     let child, filterFd, filterPath;
     try {
       if (this.stopping || policy.signal?.aborted) throw new WorkerError('The worker request was cancelled.');
       policy = { ...policy };
+      if (this.mac) await this.mac.admit(kind, options, policy);
       if (this.isolated) { await this.diskReady(); await this.prepare(policy, options); }
       if (this.stopping || policy.signal?.aborted) throw new WorkerError('The worker request was cancelled.');
       const unit = `dialogue-worker-${randomUUID()}.scope`;
@@ -308,7 +312,8 @@ class Workers {
         const folder = await this.directory('filter'); filterPath = path.join(folder, 'no-listen.bpf');
         await fsp.writeFile(filterPath, noListenFilter(), { mode: 0o400 }); filterFd = fs.openSync(filterPath, 'r');
       }
-      child = this.spawnProcess(planned.bin, planned.args, { ...options, ...(filterFd !== undefined ? { stdio: [...(Array.isArray(options.stdio) ? options.stdio.slice(0,3) : Array(3).fill(options.stdio || 'pipe')), filterFd] } : {}), detached: true, ...(this.isolated ? { env: this.supervisorEnv() } : {}) });
+      if (this.stopping || !this.ready || policy.signal?.aborted) throw new WorkerError('The worker request was cancelled.');
+      child = this.mac ? this.mac.spawn(bin, args, options, unit) : this.spawnProcess(planned.bin, planned.args, { ...options, ...(filterFd !== undefined ? { stdio: [...(Array.isArray(options.stdio) ? options.stdio.slice(0,3) : Array(3).fill(options.stdio || 'pipe')), filterFd] } : {}), detached: true, ...(this.isolated ? { env: this.supervisorEnv() } : {}) });
       if (filterFd !== undefined) { fs.closeSync(filterFd); filterFd = undefined; fsp.rm(path.dirname(filterPath), { recursive: true, force: true }).catch(() => {}); }
       this.children.add(child);
       child.workerKind = kind;
@@ -369,7 +374,10 @@ class Workers {
           }
         }
         if (this.isolated) await this.execute(this.config.systemctl, ['--user','reset-failed',unit], {env:this.supervisorEnv(),timeout:1000}).catch(() => {});
-        if (!this.isolated && Number.isInteger(child.pid)) { try { process.kill(-child.pid,'SIGKILL'); } catch {} }
+        if (this.mac) {
+          try { await child.verifyMacRelease(); }
+          catch (error) { this.ready = false; this.budget.close(); failCleanup(error); return; }
+        } else if (!this.isolated && Number.isInteger(child.pid)) { try { process.kill(-child.pid,'SIGKILL'); } catch {} }
         release(); this.children.delete(child); finishCleanup();
       };
       child.once('exit', cleanup); child.once('close', cleanup); child.once('error', cleanup);
@@ -395,6 +403,7 @@ class Workers {
     return env;
   }
   async assertReady() {
+    if (this.mac) { await this.mac.start(); this.ready = true; return; }
     if (!this.isolated) return;
     if (!process.getuid || process.getuid() === 0) throw new WorkerError('Run Dialogue as an unprivileged service account.', 500);
     this.dataRoot = await fsp.realpath(this.dataRoot); this.appRoot = await fsp.realpath(this.appRoot);
@@ -470,7 +479,8 @@ class Workers {
           if (code !== 0 || timedOut) {
             const kind = policy?.kind || 'agent';
             const detail = timedOut ? `timed out after ${timeout} ms` : signal ? `terminated on ${signal}` : `exited with code ${code}`;
-            const error = new WorkerError(child.workerRecord?.outcome === 'memory-limit' ? workerMessage(child.workerRecord) : `Worker ${detail} (${kind}, ${this.config.profiles[kind].memory} MiB limit)${stderr.trim() ? ': ' + stderr.trim().slice(-1000) : '.'}`);
+            const limit = this.mac ? '' : `, ${this.config.profiles[kind].memory} MiB limit`;
+            const error = new WorkerError(child.workerRecord?.outcome === 'memory-limit' ? workerMessage(child.workerRecord) : `Worker ${detail} (${kind}${limit})${stderr.trim() ? ': ' + stderr.trim().slice(-1000) : '.'}`);
             Object.assign(error, { code, signal, timedOut, kind, memoryMiB: this.config.profiles[kind].memory });
             reject(error);
           }
@@ -485,6 +495,7 @@ class Workers {
       const ended = new Promise(resolve => { child.once('close', resolve); child.once('error', resolve); });
       await killWorker(child, 'SIGKILL'); await Promise.race([ended, new Promise(resolve => setTimeout(resolve, 5000))]); await child.workerFinished;
     }));
+    this.mac?.close();
   }
 }
 module.exports = { Workers, WorkerBudget, WorkerError, workerConfig, spawnWorker, killWorker, isolationProbe, PROFILES, MiB };
