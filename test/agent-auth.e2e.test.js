@@ -268,7 +268,7 @@ test('a designer signs in to a model provider from the web UI and the agent beco
   assert.equal(reconnect.body.status.ready, true, JSON.stringify(reconnect.body));
 });
 
-// No replacement OAuth implementation: drive OMP 18.2.10's actual built-in
+// No replacement OAuth implementation: drive the pinned runtime's built-in
 // device alias, polling, token exchange and canonical credential storage.
 test('ChatGPT device approval completes automatically, survives cancellation and never needs a localhost paste', { skip: ompAvailable ? false : `${OMP_BIN} is not on PATH` }, async (t) => {
   const { deviceProvider, deviceExtension, DEVICE_CODE, ACCESS } = require('./helpers/device-provider.js');
@@ -334,4 +334,59 @@ test('ChatGPT device approval completes automatically, survives cancellation and
   const deniedStream = subscribe(`${base}/api/agent/login/${denied.body.id}/events`);
   t.after(() => deniedStream.close());
   assert.match((await deniedStream.next('error')).message, /device code login.*security.*Browser sign-in/s);
+});
+
+test('local ChatGPT browser sign-in completes through OMP’s loopback callback', { skip: !ompAvailable || process.platform !== 'darwin', timeout: 60000 }, async t => {
+  const { AgentAuth } = require('../server/agent-auth');
+  const { deviceProvider } = require('./helpers/device-provider');
+  const provider = await deviceProvider();
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'dialogue-browser-oauth-'));
+  const home = path.join(tmp, 'home'), extensions = path.join(home,'.omp','agent','extensions');
+  await fsp.mkdir(extensions,{recursive:true});
+  // Keep the actual Codex OAuth implementation. Only token exchange and
+  // discovery use fixture responses; no personal account or external login.
+  await fsp.writeFile(path.join(extensions,'fixture.js'), `
+    export default function() {
+      const original = globalThis.fetch;
+      globalThis.fetch = (input, init) => {
+        const url = new URL(input.url || input);
+        if (url.origin === 'https://auth.openai.com') return original('${provider.base}'+url.pathname,init);
+        if (url.origin === '${provider.base}') return original(input,init);
+        throw Error('External request blocked by browser fixture');
+      };
+    }`);
+  const auth = new AgentAuth({dataRoot:tmp,appRoot:ROOT,localBrowser:true,env:{HOME:home,PI_CODING_AGENT_DIR:path.join(home,'.omp','agent')}});
+  t.after(async()=>{auth.shutdown();provider.server.close();await fsp.rm(tmp,{recursive:true,force:true});});
+  // A separate test exercises live text probes. This test verifies persistence
+  // by starting a fresh RPC process and reading only the provider's auth flag.
+  auth.probe = async ({model})=>({model,ready:(await auth.providers()).some(p=>p.id==='openai-codex' && p.authenticated)});
+  const session = await auth.startLogin('openai-codex');
+  const event = async name => {
+    const end = Date.now()+25000;
+    while(Date.now()<end) {
+      const error=session.events.find(e=>e.event==='error');
+      if(error)throw Error(error.data.message);
+      const hit=session.events.find(e=>e.event===name);
+      if(hit)return hit.data;
+      await new Promise(r=>setTimeout(r,50));
+    }
+    throw Error('Missing OAuth event '+name+'; observed '+session.events.map(e=>e.event).join(', '));
+  };
+  const opened=await event('open_url');
+  assert.equal(opened.method,'browser');
+  const url=new URL(opened.url),callback=new URL(url.searchParams.get('redirect_uri'));
+  assert.equal(url.hostname,'auth.openai.com');
+  assert.ok(['localhost','127.0.0.1','[::1]'].includes(callback.hostname));
+  callback.searchParams.set('state',url.searchParams.get('state'));callback.searchParams.set('code','fixture-code');
+  assert.equal((await fetch(callback)).status,200);
+  assert.equal((await event('done')).status.ready,true);
+  assert.ok(provider.state.calls.includes('/oauth/token'));
+  assert.equal(session.events.some(e=>e.event==='input'),false);
+  // Exercise a provider-supported gateway catalogue independently of OAuth.
+  // OMP scopes its cache to the gateway and only sends its disposable key there.
+  await fsp.writeFile(path.join(home,'.omp','agent','models.yml'),JSON.stringify({providers:{
+    'openai-codex':{baseUrl:provider.base+'/backend-api',apiKey:'fixture-gateway-key'}
+  }}));
+  const models=await auth.models();assert.ok(models.some(m=>m.id==='openai-codex/future-test'), JSON.stringify(models.map(m=>m.id)));
+  assert.ok(!models.some(m=>m.id.endsWith('/hidden-test')));
 });

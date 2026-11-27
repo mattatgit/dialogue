@@ -19,7 +19,7 @@ const RPC_CALL_TIMEOUT_MS = 30 * 1000;
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 const PROBE_PROMPT = 'Reply with exactly: OK';
 const CODEX_DEVICE = 'openai-codex-device';
-function publicLoginProviders(providers) {
+function publicLoginProviders(providers, localBrowser = false) {
   const available = providers.filter(p => p.available !== false);
   const device = available.some(p => p.id === CODEX_DEVICE);
   const unique = new Map();
@@ -29,7 +29,7 @@ function publicLoginProviders(providers) {
   }
   return [...unique.values()].filter(p => p.id !== CODEX_DEVICE).map(({ id, name, authenticated }) => ({
     id, name: id === 'openai-codex' ? 'ChatGPT' : name, authenticated: Boolean(authenticated),
-    ...(id === 'openai-codex' ? { loginMethods: device ? ['device', 'browser'] : ['browser'] } : {})
+    ...(id === 'openai-codex' ? { loginMethods: device ? (localBrowser ? ['browser', 'device'] : ['device', 'browser']) : ['browser'] } : {})
   }));
 }
 function loginURL(value) {
@@ -248,11 +248,12 @@ class LoginSession {
 }
 
 class AgentAuth extends EventEmitter {
-  constructor({ dataRoot, appRoot, env = {}, runtime = null }) {
+  constructor({ dataRoot, appRoot, env = {}, runtime = null, localBrowser = false }) {
     super();
     this.dataRoot = dataRoot;
     this.environment = env;
     this.runtime = runtime;
+    this.localBrowser = localBrowser;
     this.abort = new AbortController();
     this.configPath = path.join(appRoot, 'omp', 'config.yml');
     this.bootstrapPath = path.join(appRoot, 'omp', 'bootstrap-provider.js');
@@ -299,6 +300,7 @@ class AgentAuth extends EventEmitter {
   }
 
   async check({ force = false } = {}) {
+    await this.changes?.catch(() => {});
     if (!force && this.last?.ready && Date.now() - Date.parse(this.last.checkedAt) < READY_TTL_MS) return this.last;
     if (this.inflight) return this.inflight;
     this.inflight = this.probe()
@@ -456,7 +458,7 @@ class AgentAuth extends EventEmitter {
 
   async providers() {
     const data = await this.withRpc((rpc) => rpc.request({ type: 'get_login_providers' }));
-    return publicLoginProviders(data.providers);
+    return publicLoginProviders(data.providers, this.localBrowser);
   }
 
   static publicModels(models) {
@@ -510,7 +512,15 @@ class AgentAuth extends EventEmitter {
       switch (frame.method) {
         case 'open_url':
           if (!loginURL(frame.url)) { session.push('error', { message: 'The service returned an invalid sign-in address.' }); break; }
-          session.push('open_url', { url: loginURL(frame.url), method: session.method,
+          // OMP can race its loopback listener against an optional paste prompt.
+          // Only suppress that prompt when OMP advertised an actual local listener.
+          if (this.localBrowser && session.providerId === 'openai-codex' && session.method === 'browser') {
+            const redirect = loginURL(new URL(frame.url).searchParams.get('redirect_uri'));
+            const launch = loginURL(frame.launchUrl);
+            session.automaticCallback = Boolean(redirect && launch && new URL(redirect).protocol === 'http:'
+              && new URL(redirect).origin === new URL(launch).origin);
+          }
+          session.push('open_url', { url: loginURL(frame.url), method: session.method, automaticCallback: Boolean(session.automaticCallback),
             ...(frame.instructions ? { instructions: frame.instructions } : {}),
             ...(session.method === 'device' ? { userCode: /^Enter code:\s*([A-Z0-9-]{4,40})\s*$/i.exec(frame.instructions || '')?.[1] || null } : {}) });
           break;
@@ -518,6 +528,7 @@ class AgentAuth extends EventEmitter {
           if (frame.message) session.push('progress', { message: frame.message });
           break;
         case 'input':
+          if (session.automaticCallback && /paste.*(?:code|url|address)/i.test(frame.title || '')) break;
           session.pendingInput = frame.id;
           session.push('input', { title: frame.title || 'Paste the code', ...(frame.placeholder ? { placeholder: frame.placeholder } : {}) });
           break;
@@ -541,7 +552,7 @@ class AgentAuth extends EventEmitter {
   async driveLogin(session, rpc) {
     await rpc.ready;
     if (session.ended) return;
-    if (session.providerId === 'openai-codex' && session.requestedMethod !== 'browser') {
+    if (session.providerId === 'openai-codex' && (session.requestedMethod === 'device' || session.requestedMethod === 'auto' && !this.localBrowser)) {
       const { providers } = await rpc.request({ type: 'get_login_providers' });
       if (session.ended) return;
       if (providers.some(p => p.id === CODEX_DEVICE && p.available !== false)) {

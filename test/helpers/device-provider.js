@@ -11,6 +11,10 @@ async function deviceProvider() {
     req.resume();
     if (req.url === '/api/accounts/deviceauth/usercode') return json(res, state.deny ? 403 : 200, { device_auth_id: 'private-device-id', user_code: DEVICE_CODE, interval: 0 });
     if (req.url === '/api/accounts/deviceauth/token') return json(res, state.approved ? 200 : 403, { authorization_code: 'private-authorization-code', code_verifier: 'private-verifier' });
+    if (req.url.startsWith('/backend-api/codex/models?')) {
+      return json(res,200,{models:[{slug:'future-test',display_name:'Future test',visibility:'list'},
+        {slug:'hidden-test',visibility:'hide'}]});
+    }
     if (req.url === '/oauth/token') return json(res, 200, { access_token: ACCESS, refresh_token: 'private-refresh-token', expires_in: 3600 });
     if (req.url === '/approve') { state.approved = true; return json(res, 200, { ok: true }); }
     if (req.url === '/v1/chat/completions') {

@@ -73,8 +73,9 @@
     stepOpen.hidden = true;
     const stepPaste = el('li');
     stepPaste.hidden = true;
-    stepPaste.append(el('span', 'setup-step-title', 'Paste the address you land on'));
-    stepPaste.append(el('span', 'setup-step-text', 'When the website is done it sends you to a page that may not open (its address starts with "localhost"). Copy the whole address from the browser\u2019s address bar and paste it here. A code shown on the page works too.'));
+    const inputTitle = el('span', 'setup-step-title');
+    stepPaste.append(inputTitle);
+
     const pasteRow = el('div', 'agent-paste-row');
     const pasteField = el('input', 'form-field');
     pasteField.placeholder = 'http://localhost:…/callback?code=…';
@@ -194,6 +195,12 @@
       }
     };
 
+    let alternateMethod;
+    const showAlternative = method => {
+      alternateMethod = method === 'device' ? 'browser' : 'device';
+      fallback.hidden = activeProvider?.id !== 'openai-codex' || !activeProvider.loginMethods?.includes(alternateMethod);
+      fallback.textContent = alternateMethod === 'device' ? 'Use a device code instead' : 'Use browser sign-in instead';
+    };
     const listen = (id, generation) => {
       stream = new EventSource(`/api/agent/login/${id}/events`);
       const on = (name, handler) => stream.addEventListener(name, (event) => {
@@ -201,7 +208,7 @@
         handler(event);
       });
       on('method', (event) => {
-        fallback.hidden = activeProvider?.id !== 'openai-codex' || JSON.parse(event.data).method === 'browser';
+        showAlternative(JSON.parse(event.data).method);
       });
       on('open_url', (event) => {
         const data = JSON.parse(event.data);
@@ -211,7 +218,9 @@
         const isDevice = data.method === 'device';
         openText.textContent = isDevice
           ? 'Copy this one-time code, open ChatGPT and approve sign-in. Return here — Dialogue will connect automatically.'
-          : data.instructions || 'Open the service’s website and sign in with your own account.';
+          : data.automaticCallback
+            ? 'Sign in to ChatGPT in your browser, then return here. Dialogue will connect automatically.'
+            : data.instructions || 'Open the service’s website and sign in with your own account.';
         deviceCode.textContent = data.userCode || '';
         deviceCode.hidden = !isDevice || !data.userCode;
         copyOpen.hidden = deviceCode.hidden;
@@ -227,7 +236,8 @@
       on('input', (event) => {
         const data = JSON.parse(event.data);
         stepPaste.hidden = false;
-        if (data.placeholder) pasteField.placeholder = data.placeholder;
+        inputTitle.textContent = data.title || 'Enter the code from your provider';
+        pasteField.placeholder = data.placeholder || '';
         pendingInput = true;
         if (queued) {
           pasteField.value = queued;
@@ -267,7 +277,7 @@
       stepOpen.hidden = true;
       stepPaste.hidden = true;
       pasteButton.disabled = false;
-      fallback.hidden = provider.id !== 'openai-codex' || method === 'browser';
+      showAlternative(method === 'auto' ? provider.loginMethods?.[0] : method);
       signin.hidden = false;
       signin.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       try {
@@ -297,7 +307,7 @@
       window.open(openLink.href, '_blank', 'noopener,noreferrer');
       openLink.hidden = false; // accessible retry if the browser blocks the new tab
     });
-    fallback.addEventListener('click', () => startLogin(activeProvider, 'browser'));
+    fallback.addEventListener('click', () => startLogin(activeProvider, alternateMethod));
 
     const providerRow = (provider) => {
       const row = el('div', 'agent-provider');

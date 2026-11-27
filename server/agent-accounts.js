@@ -21,7 +21,10 @@ class AccountAgents extends EventEmitter {
       for (const key of Object.keys(process.env)) if (/(?:API_KEY|API_TOKEN|ACCESS_TOKEN)$/.test(key) || /^(?:OMP_PROFILE|PI_PROFILE|PI_CODING_AGENT_DIR|OMP_CONFIG_DIR|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME)$/.test(key)) env[key] = '';
       Object.assign(env, { HOME: home, USERPROFILE: home, OMP_PROFILE: 'default', PI_PROFILE: 'default', PI_CODING_AGENT_DIR: path.join(home, '.omp', 'agent') });
     }
-    const agent = new AgentAuth({ dataRoot: root, appRoot: this.appRoot, env, runtime: this.runtime });
+    const localBrowser = process.platform === 'darwin' && this.accounts.config?.mode === 'development'
+      && this.accounts.config.local && !process.env.SSH_CONNECTION && !process.env.SSH_TTY
+      && process.env.DIALOGUE_CHATGPT_LOGIN_METHOD !== 'device';
+    const agent = new AgentAuth({ dataRoot: root, appRoot: this.appRoot, env, runtime: this.runtime, localBrowser });
     agent.on('ready', value => this.emit('ready', { userId: id, ...value }));
     agent.on('model', () => this.emit('model', id));
     this.agents.set(id, agent); return agent;
