@@ -375,9 +375,17 @@ class AgentAuth extends EventEmitter {
         await this.saveModel(picked);
         model = picked;
       }
-      if (explicit && !catalogueVerified && !(await this.models()).some(entry => entry.id === model)) {
-        return { ready:false, reason:'model-unavailable', detail:'Your saved model is unavailable. Choose an available model in Settings.',
-          model, checkedAt:checkedAt() };
+      if (explicit && !catalogueVerified) {
+        let available;
+        try { available = await this.models(); }
+        catch {
+          return { ready:false, reason:'unreachable', detail:'Could not load the model list. Check the connection again in Settings.',
+            model, checkedAt:checkedAt() };
+        }
+        if (!available.some(entry => entry.id === model)) {
+          return { ready:false, reason:'model-unavailable', detail:'Your saved model is unavailable. Choose an available model in Settings.',
+            model, checkedAt:checkedAt() };
+        }
       }
       const probe = await this.runOmp(['-p', ...this.headlessArgs(model), '--tools', '', '-e',
         path.join(path.dirname(this.configPath), 'connection-probe.js'), PROBE_PROMPT], { cwd, timeoutMs: PROBE_TIMEOUT_MS });

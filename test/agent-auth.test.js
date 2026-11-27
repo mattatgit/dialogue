@@ -83,4 +83,7 @@ test('a missing saved model leaves credentials and choice available for recovery
   assert.equal((await auth.check()).reason,'model-unavailable');
   assert.equal(auth.model,'example/previous');
   assert.equal(auth.disconnected,false);
+  auth.models = async () => {throw Error('RPC failed');};
+  assert.equal((await auth.check({force:true})).reason,'unreachable');
+  assert.equal(auth.model,'example/previous');
 });
