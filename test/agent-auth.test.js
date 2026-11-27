@@ -71,3 +71,16 @@ test('catalogue changes and failed candidate probes retain the working selection
   await auth.setModel('account/new');
   assert.deepEqual(new AgentAuth(config).ompArgs(), ['--model','account/new']);
 });
+
+test('a missing saved model leaves credentials and choice available for recovery without a fallback inference', async t => {
+  const fs = require('node:fs/promises'), path = require('node:path');
+  const dataRoot = await fs.mkdtemp(path.join(require('node:os').tmpdir(),'dialogue-saved-'));
+  t.after(()=>fs.rm(dataRoot,{recursive:true,force:true}));
+  const auth = new AgentAuth({dataRoot,appRoot:path.resolve(__dirname,'..')});
+  await auth.saveModel('example/previous');
+  auth.runOmp = async args => { assert.deepEqual(args,['token','example']); return {code:0}; };
+  auth.models = async () => [{id:'example/replacement'}];
+  assert.equal((await auth.check()).reason,'model-unavailable');
+  assert.equal(auth.model,'example/previous');
+  assert.equal(auth.disconnected,false);
+});

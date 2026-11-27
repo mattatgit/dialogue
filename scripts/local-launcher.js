@@ -25,7 +25,7 @@ async function health(origin) {
 
 async function openBrowser(origin) {
   console.log(origin);
-  if (process.env.OPEN === '0') return;
+  if (process.env.OPEN === '0' || process.env.SSH_CONNECTION || process.env.SSH_TTY) return;
   try { await exec('/usr/bin/open', [origin]); }
   catch { console.log('Open the address above in your browser.'); }
 }
@@ -38,6 +38,7 @@ async function launch(file) {
     if (!path.isAbsolute(profile[key] || '') || !(await fs.stat(profile[key])).isDirectory())
       throw Error('The profile needs an existing absolute directory for '+key+'.');
   }
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY) profile.DIALOGUE_CHATGPT_LOGIN_METHOD = 'device';
   const config = accountConfig(profile);
   workerConfig(profile);
   const origin = config.origin, url = new URL(origin);

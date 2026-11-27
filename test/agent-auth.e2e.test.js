@@ -34,9 +34,12 @@ function fakeProvider() {
       return;
     }
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
-      state.requests.push({ authorization: req.headers.authorization });
-      req.resume();
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data',chunk=>body+=chunk);
       req.on('end', () => {
+        const request = JSON.parse(body);
+        state.requests.push({ authorization:req.headers.authorization, model:request.model, tools:request.tools || [] });
         if (state.mode !== 'ok' || req.headers.authorization !== `Bearer ${API_KEY}`) {
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { message: 'invalid api key' } }));
@@ -216,6 +219,8 @@ test('a designer signs in to a model provider from the web UI and the agent beco
   const done = await stream.next('done', 90000);
   assert.equal(done.status.ready, true, JSON.stringify(done.status));
   assert.equal(done.status.model, 'fake-cloud/fake-model');
+  assert.ok(provider.state.requests.some(r=>r.model==='fake-model'));
+  assert.ok(provider.state.requests.every(r=>r.tools.length===0),'readiness requests advertise no tools');
   assert.ok(stream.events.some((entry) => entry.event === 'progress' && /Waiting for browser/.test(entry.data.message)));
 
   // 5. Ready, the probe carried the issued key, and the choice persisted.

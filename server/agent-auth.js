@@ -350,7 +350,7 @@ class AgentAuth extends EventEmitter {
     }).then(async result => { await child.workerFinished; return result; });
   }
 
-  async probe({ model = this.model, disconnected = this.disconnected, explicit = this.explicitConnection } = {}) {
+  async probe({ model = this.model, disconnected = this.disconnected, explicit = this.explicitConnection, catalogueVerified = false } = {}) {
     if (disconnected) return { ready:false, reason:'not-connected', detail:'Connect an LLM service to continue.', model:this.model, checkedAt:new Date().toISOString() };
     const checkedAt = () => new Date().toISOString();
     if (!model) return { ready: false, reason: 'unknown', detail: 'No model is configured.', model: null, checkedAt: checkedAt() };
@@ -374,6 +374,10 @@ class AgentAuth extends EventEmitter {
         }
         await this.saveModel(picked);
         model = picked;
+      }
+      if (explicit && !catalogueVerified && !(await this.models()).some(entry => entry.id === model)) {
+        return { ready:false, reason:'model-unavailable', detail:'Your saved model is unavailable. Choose an available model in Settings.',
+          model, checkedAt:checkedAt() };
       }
       const probe = await this.runOmp(['-p', ...this.headlessArgs(model), '--tools', '', '-e',
         path.join(path.dirname(this.configPath), 'connection-probe.js'), PROBE_PROMPT], { cwd, timeoutMs: PROBE_TIMEOUT_MS });
@@ -416,7 +420,7 @@ class AgentAuth extends EventEmitter {
         throw new AgentAuthError(409, 'This model is unavailable for this connection. Reload Settings and choose an available model.');
       }
       // Verify the candidate in its own run before changing the active model.
-      const status = await this.probe({ model, explicit: true, disconnected: false });
+      const status = await this.probe({ model, explicit: true, disconnected: false, catalogueVerified: true });
       if (!status.ready) {
         const reason = status.reason === 'rejected' ? 'The provider rejected this model.' : status.detail.split('\n')[0];
         throw new AgentAuthError(409, reason + ' Choose another model or retry.');
@@ -454,7 +458,7 @@ class AgentAuth extends EventEmitter {
   }
 
   async rpcChild(cwd, signal = this.abort.signal) {
-    const child = await spawnWorker(this.runtime, OMP_BIN, ['--mode', 'rpc', ...this.headlessArgs(), '-e', this.bootstrapPath],
+    const child = await spawnWorker(this.runtime, OMP_BIN, ['--mode', 'rpc', ...this.headlessArgs('dialogue-bootstrap/bootstrap'), '-e', this.bootstrapPath],
       { cwd, env: this.spawnEnv(), stdio: ['pipe', 'pipe', 'pipe'] }, { kind: 'provider', home: this.ompEnv().HOME, signal });
     return new RpcChild(child);
   }
@@ -466,8 +470,8 @@ class AgentAuth extends EventEmitter {
 
   static publicModels(models) {
     return models
-      .filter(model => model.provider !== 'dialogue-bootstrap' && isModelId(`${model.provider}/${model.id}`)
-        && (!model.kind || model.kind === 'chat') && !model.hidden
+      .filter(model => typeof model?.provider === 'string' && typeof model.id === 'string' && model.provider !== 'dialogue-bootstrap' && isModelId(`${model.provider}/${model.id}`)
+        && (!model.kind || model.kind === 'chat') && !model.hidden && !['hide','hidden'].includes(model.visibility)
         && (!Array.isArray(model.outputModalities) || model.outputModalities.includes('text')))
       .map((model) => ({ id: `${model.provider}/${model.id}`, provider: model.provider, name: model.name || model.id }));
   }
