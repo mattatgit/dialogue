@@ -389,4 +389,11 @@ test('local ChatGPT browser sign-in completes through OMP’s loopback callback'
   }}));
   const models=await auth.models();assert.ok(models.some(m=>m.id==='openai-codex/future-test'), JSON.stringify(models.map(m=>m.id)));
   assert.ok(!models.some(m=>m.id.endsWith('/hidden-test')));
+  provider.state.catalogueOffline=true;
+  const cache=new (require('node:sqlite').DatabaseSync)(path.join(home,'.omp','agent','models.db'));
+  try {cache.prepare("UPDATE model_cache SET updated_at=0 WHERE provider_id LIKE 'openai-codex%'").run();} finally {cache.close();}
+  const offline=await auth.catalogue();
+  assert.ok(offline.models.some(m=>m.id==='openai-codex/future-test'),'last available gateway model retained');
+  assert.ok(['stale','failed'].includes(offline.discovery['openai-codex']),JSON.stringify(offline.discovery));
+
 });
