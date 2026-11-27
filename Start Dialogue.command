@@ -1,43 +1,27 @@
 #!/bin/zsh
-cd "$(dirname "$0")"
-clear
-
-URL="http://127.0.0.1:4173"
-
-fail() {
-  echo "$1"
-  echo "$2"
-  echo
+cd "${0:A:h}" || exit 1
+profile="${DIALOGUE_PROFILE_FILE:-$HOME/Library/Application Support/Dialogue Local Acceptance/review.env}"
+if [[ ! -r "$profile" ]]; then
+  print "Dialogue could not find its local profile at $profile"
+  print "Select your existing profile with DIALOGUE_PROFILE_FILE."
   read "?Press Return to close."
   exit 1
-}
-
-if ! command -v node >/dev/null 2>&1; then
-  fail "Dialogue needs Node.js 22 or newer before this local build can run." \
-       "Install Node once, then double-click this file again."
 fi
-
-NODE_MAJOR=$(node -p "Number(process.versions.node.split('.')[0])" 2>/dev/null)
-if [[ -z "$NODE_MAJOR" || "$NODE_MAJOR" -lt 22 ]]; then
-  fail "Dialogue needs Node.js 22 or newer. Your current Node.js version is: $(node --version 2>/dev/null)" \
-       "Update Node once, then double-click this file again."
+nix="$(command -v nix || true)"
+[[ -x "$nix" ]] || nix=/nix/var/nix/profiles/default/bin/nix
+if [[ ! -x "$nix" ]]; then
+  print "Dialogue needs its Nix development environment on this Mac."
+  read "?Press Return to close."
+  exit 1
 fi
-
-for tool in git ttyd tmux omp ssh ssh-keygen; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    fail "Dialogue needs '$tool' on your PATH for the workspace terminal (brew install ttyd tmux; omp from oh-my-pi; ssh ships with macOS)." \
-         "Install it once, then double-click this file again."
+print "Opening Dialogue…"
+"$nix" develop --command sh -c '
+  if [ ! -d node_modules ]; then
+    echo "Preparing Dialogue for first use…"
+    npm ci --ignore-scripts --no-audit --no-fund || exit 1
   fi
-done
-
-echo "Starting Dialogue…"
-echo "Keep this window open while Dialogue is running."
-echo
-
-node server.js &
-SERVER_PID=$!
-
-sleep 1
-open "$URL"
-
-wait $SERVER_PID
+  exec node scripts/local-launcher.js "$1"
+' sh "$profile"
+result=$?
+if (( result != 0 )) && [[ -t 0 ]]; then read "?Press Return to close."; fi
+exit $result

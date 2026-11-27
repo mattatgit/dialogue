@@ -42,10 +42,12 @@ Start Dialogue in one of these ways:
 ```text
 dev                          # inside the Nix devshell: live-reloading dev server at http://localhost:8080
 npm start                    # plain server at your DIALOGUE_ORIGIN (default local example: http://localhost:4173)
-Start Dialogue.command       # macOS double-click launcher for npm start; checks for git/ttyd/tmux/omp
+Start Dialogue.command       # double-click on macOS to open the trusted local profile in your browser
 nix run .#vm                 # headless NixOS demo VM with nginx; console prints http://127.0.0.1:8483 and the ssh command
 cp .env.example .env         # set OPENROUTER_API_KEY for the agent and FIGMA_ACCESS_TOKEN for read-only Figma attachments
 ```
+
+The Mac launcher reads `~/Library/Application Support/Dialogue Local Acceptance/review.env`. A different existing profile can be selected with `DIALOGUE_PROFILE_FILE`. It needs Nix, an existing data directory and model home, and the trusted repository list. The first launch prepares the pinned tools and application dependencies. Double-clicking again reopens the same server. Press **Return** in the launcher window to quit. For an older server started from Terminal, quit it there once before using the launcher. Local ChatGPT sign-in opens in the browser; set `DIALOGUE_CHATGPT_LOGIN_METHOD=device` in a headless Mac profile to prefer a device code.
 
 Local application data — the bare git mirrors, worktrees, preview setup trees and logs, screenshots and (in the VM) the omp home directory — is stored in `.dialogue-data/`. That folder is deliberately excluded from Git.
 

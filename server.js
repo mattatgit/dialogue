@@ -44,6 +44,9 @@ const workers = new Workers({ dataRoot: DATA_ROOT, appRoot: ROOT, config: worker
 workers.mac?.claim();
 const identityContext = new AsyncLocalStorage();
 const accountsConfig = accountConfig();
+const launchId = accountsConfig.local && process.env.DIALOGUE_WORKER_MODE === 'macos-trusted'
+  ? process.env.DIALOGUE_LAUNCH_ID : null;
+delete process.env.DIALOGUE_LAUNCH_ID;
 const accounts = new Accounts({ dataRoot: DATA_ROOT, config: accountsConfig, sendMail: mailer(accountsConfig, DATA_ROOT) });
 // Mail-server credentials and bootstrap settings never enter agent/preview children.
 for (const key of Object.keys(process.env)) if (/^DIALOGUE_(?:SMTP_|MAIL_|OWNER_|INITIAL_MEMBERS)/.test(key)) delete process.env[key];
@@ -1019,7 +1022,10 @@ async function requestHandler(req, res) {
     const url = new URL(req.url, `http://${HOST}:${PORT}`);
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (url.pathname === '/api/health' && req.method === 'GET') { sendJson(res, 200, { ok: true }); return; }
+    if (url.pathname === '/api/health' && req.method === 'GET') {
+      if (launchId) res.setHeader('X-Dialogue-Instance', launchId);
+      sendJson(res, 200, { ok: true }); return;
+    }
     if (req.headers.host !== new URL(accountsConfig.origin).host) {
       if (req.method === 'GET' && !url.pathname.startsWith('/api/')) { res.writeHead(302, { Location: `${accountsConfig.origin}${url.pathname}${url.search}` }); res.end(); return; }
       throw new AccountError(403, 'Use the configured Dialogue address.');
@@ -1147,6 +1153,10 @@ async function shutdown() {
   await workers.shutdown();
   accounts.close();
   process.exit(0);
+}
+if (launchId) {
+  process.once('disconnect', shutdown);
+  if (!process.connected) void shutdown();
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
