@@ -86,8 +86,8 @@ function providerRow(provider,icon) {
   if(active) {
     const dot=node('img','','settings-connected-dot');dot.src='assets/settings-v2/connected-dot.svg';dot.alt='Connected';row.append(dot);
     const select=node('select','','settings-model');select.setAttribute('aria-label',`${provider.name} model`);select.id='agent-model';
-    const choices=models.filter(m=>m.provider===provider.id);if(!choices.some(m=>m.id===providerState.model))choices.unshift({id:providerState.model,name:providerState.model.split('/').slice(1).join('/')});
-    for(const model of choices){const option=node('option',model.name);option.value=model.id;select.append(option);}select.value=providerState.model;
+    const choices=models.filter(m=>m.provider===provider.id);if(!choices.some(m=>m.id===providerState.model))choices.unshift({id:providerState.model,name:providerState.model.split('/').slice(1).join('/')+' (saved selection)',saved:true});
+    for(const model of choices){const option=node('option',model.name);option.value=model.id;option.disabled=Boolean(model.saved);select.append(option);}select.value=providerState.model;
     const measure=document.createElement('canvas').getContext('2d');measure.font='12px "Inter Tight"';select.style.width=Math.min(210,Math.max(96,Math.ceil(measure.measureText(select.selectedOptions[0]?.textContent || '').width+48)))+'px';
     select.addEventListener('change',()=>{select.disabled=true;connectionMessage('Switching model…');api('/api/agent/model','PUT',{model:select.value}).then(refreshConnection).catch(e=>{select.value=providerState.model;connectionMessage(e.message);}).finally(()=>select.disabled=false);});const modelControl=node('span','','settings-model-control'),arrow=node('img');arrow.src='assets/settings-v2/model-chevron.svg';arrow.alt='';modelControl.append(select,arrow);row.append(modelControl);
     const disconnect=textButton('Disconnect',async()=>{connectionMessage('Disconnecting…');try{await api('/api/agent/connection','DELETE');await refreshConnection();}catch(e){connectionMessage(e.message);}});disconnect.classList.add('disconnect-action');row.append(disconnect);
@@ -98,8 +98,10 @@ function providerRow(provider,icon) {
 }
 async function refreshConnection() {
   const sequence=++refreshSequence;
+  connectionMessage('Loading services and models…');
   try {
-    const [state,data,catalog]=await Promise.all([api('/api/agent'),api('/api/agent/providers'),api('/api/agent/models')]);
+    const [state,data,catalog]=await Promise.all([api('/api/agent'),api('/api/agent/providers'),
+      api('/api/agent/models').catch(()=>({models:[],failed:true}))]);
     if(sequence!==refreshSequence)return;
     providerState=state;providers=data.providers;models=catalog.models;
     const lookup=new Map(providers.map(p=>[p.id,p]));
@@ -107,10 +109,15 @@ async function refreshConnection() {
     const extra=providers.filter(p=>!popular.some(([id])=>id===p.id));const connected=extra.find(p=>!state.disconnected && p.authenticated && p.id===state.model?.split('/')[0] && !['not-connected','rejected'].includes(state.status?.reason));if(connected)rows.push(providerRow(connected));
     $('[data-settings-providers]').replaceChildren(...rows);$('[data-other-provider-list]').replaceChildren(...extra.filter(p=>p!==connected).map(p=>providerRow(p)));
     $('[data-other-services]').hidden=false;
-    connectionMessage(state.status && !state.status.ready && !['not-connected'].includes(state.status.reason)?(state.status.detail || 'The model connection needs attention.'):'');
+    const discovery=catalog.discovery?.[state.model?.split('/')[0]];
+    const catalogueMessage = catalog.failed ? 'The model list could not be loaded. Your saved selection is kept. Reopen Settings to retry.'
+      : ['failed','stale'].includes(discovery) ? 'Showing the cached model list. Reopen Settings when your connection is available to retry.'
+      : !state.disconnected && providers.some(p=>p.authenticated && p.id===state.model?.split('/')[0]) && !models.some(m=>m.id===state.model)
+        ? 'Your saved model is missing from the current list. Choose another model or reopen Settings to check again.' : '';
+    connectionMessage(catalogueMessage || (state.status && !state.status.ready && !['not-connected'].includes(state.status.reason)?(state.status.detail || 'The model connection needs attention.') : ''));
     $('[data-connection-detail]').textContent=state.disconnected?'No service connected.':state.status?.detail || 'Select a service to connect.';
     if(location.hash==='#agent-model'){const target=$('#agent-model') || $('[data-settings-providers] .connect-action:not(:disabled)');target?.scrollIntoView({block:'center'});target?.focus({preventScroll:true});}
-  } catch(e){if(sequence===refreshSequence)connectionMessage(e.message);}
+  } catch(e){if(sequence===refreshSequence)connectionMessage('Could not load the connection. Reopen Settings to retry. '+e.message);}
 }
 async function init() {
   if(document.readyState==='loading')await new Promise(r=>document.addEventListener('DOMContentLoaded',r,{once:true}));

@@ -49,3 +49,25 @@ test('invalid method requests do not cancel an existing sign-in', async () => {
   await assert.rejects(auth.startLogin('openai-codex', 'unknown'), { status: 400 });
   await assert.rejects(auth.startLogin('another-provider', 'device'), { status: 400 });
 });
+
+test('the catalogue follows runtime IDs, hides non-chat entries and keeps providers distinct', () => {
+  const models = ['alpha','beta'].map(provider => ({ provider, id:'future-release', kind:'chat' }));
+  const excluded = [{kind:'image'}, {hidden:true}, {outputModalities:['audio']}].map(fields=>({provider:'alpha',id:'other',...fields}));
+  assert.deepEqual(AgentAuth.publicModels([...models,...excluded]).map(m=>m.id), ['alpha/future-release','beta/future-release']);
+});
+
+test('catalogue changes and failed candidate probes retain the working selection on disk', async t => {
+  const fs = require('node:fs/promises'), path = require('node:path');
+  const dataRoot = await fs.mkdtemp(path.join(require('node:os').tmpdir(),'dialogue-choice-'));
+  t.after(()=>fs.rm(dataRoot,{recursive:true,force:true}));
+  const config = { dataRoot, appRoot:path.resolve(__dirname,'..') }, auth = new AgentAuth(config);
+  await auth.saveModel('account/old');
+  auth.models = async()=>[{id:'account/new'}];
+  auth.probe = async({model})=>({model,ready:false,detail:'Provider rejected this model.'});
+  await assert.rejects(auth.setModel('account/missing'), /unavailable/);
+  await assert.rejects(auth.setModel('account/new'), /rejected/);
+  assert.equal(new AgentAuth(config).model,'account/old');
+  auth.probe = async({model})=>({model,ready:true});
+  await auth.setModel('account/new');
+  assert.deepEqual(new AgentAuth(config).ompArgs(), ['--model','account/new']);
+});

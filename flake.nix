@@ -20,24 +20,19 @@
       ];
       linuxSystems = builtins.filter (lib.hasSuffix "-linux") systems;
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system} system);
-      # omp's `--smoke-test` install check fails inside the macOS Nix build
-      # sandbox ("Port 0 is in use, but the listening process could not be
-      # identified"); the same binary passes it outside the sandbox. Drop just
-      # that line there, and fail loudly if upstream changes it.
-      omp =
-        system:
-        let
-          pkg = llm-agents.packages.${system}.omp;
-          smokeTest = ''HOME=$TMPDIR $out/bin/omp --smoke-test | grep -q "smoke-test: ok"'';
-        in
-        if !lib.hasSuffix "-darwin" system then
-          pkg
-        else
-          pkg.overrideAttrs (old: {
-            installCheckPhase =
-              assert lib.assertMsg (lib.hasInfix smokeTest old.installCheckPhase) "omp's installCheckPhase changed; revisit the darwin smoke-test patch in flake.nix";
-              lib.replaceStrings [ smokeTest ] [ "" ] old.installCheckPhase;
-          });
+      # Local macOS uses the upstream standalone release with its native modules.
+      omp = system:
+        if system != "aarch64-darwin" then llm-agents.packages.${system}.omp
+        else let
+          pkgs = nixpkgs.legacyPackages.${system};
+          version = "19.2.1";
+          binary = pkgs.fetchurl {
+            url = "https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-darwin-arm64";
+            sha256 = "43943119837612b2da72250ab7efe22ff8ca239eabebd4f702f34e3a144fdd3d";
+          };
+        in pkgs.runCommand "omp-${version}" {} ''
+          install -Dm755 ${binary} "$out/bin/omp"
+        '';
       package = system: nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix { omp = omp system; };
       vm =
         system:

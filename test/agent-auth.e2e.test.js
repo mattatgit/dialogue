@@ -101,6 +101,9 @@ function subscribe(url) {
         hit.taken = true;
         waiters.splice(waiters.indexOf(waiter), 1);
         waiter.resolve(hit.data);
+      } else if (events.some(entry => entry.event === 'error')) {
+        waiters.splice(waiters.indexOf(waiter), 1);
+        waiter.reject(new Error(events.find(entry => entry.event === 'error').data.message));
       }
     }
   };
@@ -128,7 +131,7 @@ function subscribe(url) {
     events,
     next: (name, timeoutMs = 60000) => new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`No "${name}" event within ${timeoutMs}ms; saw ${JSON.stringify(events)}`)), timeoutMs);
-      waiters.push({ name, resolve: (value) => { clearTimeout(timer); resolve(value); } });
+      waiters.push({ name, reject: error => { clearTimeout(timer); reject(error); }, resolve: (value) => { clearTimeout(timer); resolve(value); } });
       settle();
     }),
     close: () => request.destroy()

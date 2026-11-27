@@ -616,7 +616,7 @@ async function handleAgentApi(req, res, pathname) {
     return true;
   }
   if (req.method === 'GET' && pathname === '/api/agent/models') {
-    sendJson(res, 200, { models: await agentAuth.models() });
+    sendJson(res, 200, await agentAuth.catalogue());
     return true;
   }
   if (req.method === 'PUT' && pathname === '/api/agent/model') {

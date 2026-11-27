@@ -22,7 +22,7 @@ test('avatar upload and private reads enforce membership, Origin and bounded ras
 });
 async function authFixture(t) {
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'dialogue-settings-auth-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
- const auth=new AgentAuth({dataRoot:root,appRoot:APP});t.after(()=>auth.shutdown());auth.probe=async()=>({ready:true,model:auth.model});return{auth,root};
+ const auth=new AgentAuth({dataRoot:root,appRoot:APP});t.after(()=>auth.shutdown());auth.models=async()=>['one/model','two/model'].map(id=>({id}));auth.probe=async({model=auth.model}={})=>({ready:true,model});return{auth,root};
 }
 test('Disconnect survives restart, gates future work and preserves provider credential files',async t=>{
  const {auth,root}=await authFixture(t);const file=path.join(root,'existing-omp-credentials');await fs.writeFile(file,'retain this private fixture');await auth.setModel('one/model');await auth.disconnect();

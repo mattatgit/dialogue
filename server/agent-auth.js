@@ -107,6 +107,13 @@ class RpcChild {
       } catch {
         return;
       }
+      if (frame.type === 'extension_ui_request' && frame.method === 'setStatus' && frame.statusKey === 'dialogue-model-catalogue') {
+        try {
+          const states = Object.entries(JSON.parse(frame.statusText));
+          this.catalogueStates = Object.fromEntries(states.filter(([provider, state]) =>
+            /^[\w.-]+$/.test(provider) && ['failed', 'stale', 'online', 'cached'].includes(state)));
+        } catch { /* Older runtimes can omit discovery status. */ }
+      }
       if (frame.type === 'response' && this.pending.has(frame.id)) {
         const { resolve, timer } = this.pending.get(frame.id);
         this.pending.delete(frame.id);
@@ -273,8 +280,8 @@ class AgentAuth extends EventEmitter {
 
   // Extra argv every omp spawn must include so terminals, probes and
   // sign-ins agree on the model.
-  ompArgs() {
-    return this.model && this.model !== this.defaultModel ? ['--model', this.model] : [];
+  ompArgs(model = this.model) {
+    return model && model !== this.defaultModel ? ['--model', model] : [];
   }
 
   ompEnv() {
@@ -287,8 +294,8 @@ class AgentAuth extends EventEmitter {
 
   // Arguments shared by every headless omp run: the Dialogue overlay and no
   // project-derived extras, so the probe only measures the model.
-  headlessArgs() {
-    return ['--config', this.configPath, '--no-session', '--no-skills', '--no-rules', '--no-tools', '--no-title', ...this.ompArgs()];
+  headlessArgs(model = this.model) {
+    return ['--config', this.configPath, '--no-session', '--no-skills', '--no-rules', '--no-title', ...this.ompArgs(model)];
   }
 
   async check({ force = false } = {}) {
@@ -341,16 +348,15 @@ class AgentAuth extends EventEmitter {
     }).then(async result => { await child.workerFinished; return result; });
   }
 
-  async probe() {
-    if (this.disconnected) return { ready:false, reason:'not-connected', detail:'Connect an LLM service to continue.', model:this.model, checkedAt:new Date().toISOString() };
-    let model = this.model;
+  async probe({ model = this.model, disconnected = this.disconnected, explicit = this.explicitConnection } = {}) {
+    if (disconnected) return { ready:false, reason:'not-connected', detail:'Connect an LLM service to continue.', model:this.model, checkedAt:new Date().toISOString() };
     const checkedAt = () => new Date().toISOString();
     if (!model) return { ready: false, reason: 'unknown', detail: 'No model is configured.', model: null, checkedAt: checkedAt() };
     return this.withEmptyCwd(async (cwd) => {
       const provider = model.split('/')[0];
       const presence = await this.runOmp(['token', provider], { cwd, timeoutMs: PROBE_TIMEOUT_MS });
       if (presence.code !== 0) {
-        if (this.explicitConnection) return { ready:false, reason:'not-connected', detail:`Connect ${provider} again, or choose another service.`, model, checkedAt:checkedAt() };
+        if (explicit) return { ready:false, reason:'not-connected', detail:`Connect ${provider} again, or choose another service.`, model, checkedAt:checkedAt() };
         // A sign-in may have happened in omp outside Dialogue. Only switch
         // when one other provider has available models; never guess between accounts.
         let available = [];
@@ -367,7 +373,8 @@ class AgentAuth extends EventEmitter {
         await this.saveModel(picked);
         model = picked;
       }
-      const probe = await this.runOmp(['-p', ...this.headlessArgs(), PROBE_PROMPT], { cwd, timeoutMs: PROBE_TIMEOUT_MS });
+      const probe = await this.runOmp(['-p', ...this.headlessArgs(model), '--tools', '', '-e',
+        path.join(path.dirname(this.configPath), 'connection-probe.js'), PROBE_PROMPT], { cwd, timeoutMs: PROBE_TIMEOUT_MS });
       if (probe.code === 0 && /\bOK\b/.test(probe.stdout)) {
         return { ready: true, reason: null, detail: `${model} answered.`, model, checkedAt: checkedAt() };
       }
@@ -400,7 +407,20 @@ class AgentAuth extends EventEmitter {
   }
   async setModel(model) {
     if (!isModelId(model)) throw new AgentAuthError(400, 'Choose a model as provider/model-id.');
-    return this.change(async()=>{await this.inflight?.catch(()=>{});await this.saveModel(model);return this.check({force:true});});
+    return this.change(async () => {
+      await this.inflight?.catch(() => {});
+      const available = await this.models();
+      if (!available.some(entry => entry.id === model)) {
+        throw new AgentAuthError(409, 'This model is unavailable for this connection. Reload Settings and choose an available model.');
+      }
+      // Verify the candidate in its own run before changing the active model.
+      const status = await this.probe({ model, explicit: true, disconnected: false });
+      if (!status.ready) throw new AgentAuthError(409, status.detail);
+      await this.saveModel(model);
+      this.last = status;
+      this.emit('ready', status);
+      return status;
+    });
   }
   async disconnect() {
     this.cancelLogin();
@@ -441,13 +461,21 @@ class AgentAuth extends EventEmitter {
 
   static publicModels(models) {
     return models
-      .filter((model) => model.provider !== 'dialogue-bootstrap')
+      .filter(model => model.provider !== 'dialogue-bootstrap' && isModelId(`${model.provider}/${model.id}`)
+        && (!model.kind || model.kind === 'chat') && !model.hidden
+        && (!Array.isArray(model.outputModalities) || model.outputModalities.includes('text')))
       .map((model) => ({ id: `${model.provider}/${model.id}`, provider: model.provider, name: model.name || model.id }));
   }
 
   async models() {
-    const data = await this.withRpc((rpc) => rpc.request({ type: 'get_available_models' }));
-    return AgentAuth.publicModels(data.models || []);
+    return (await this.catalogue()).models;
+  }
+
+  async catalogue() {
+    return this.withRpc(async rpc => {
+      const data = await rpc.request({ type: 'get_available_models' });
+      return { models: AgentAuth.publicModels(data.models || []), discovery: rpc.catalogueStates || {} };
+    });
   }
 
   static pickModel(models, providerId) {
