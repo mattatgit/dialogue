@@ -417,7 +417,10 @@ class AgentAuth extends EventEmitter {
       }
       // Verify the candidate in its own run before changing the active model.
       const status = await this.probe({ model, explicit: true, disconnected: false });
-      if (!status.ready) throw new AgentAuthError(409, status.detail);
+      if (!status.ready) {
+        const reason = status.reason === 'rejected' ? 'The provider rejected this model.' : status.detail.split('\n')[0];
+        throw new AgentAuthError(409, reason + ' Choose another model or retry.');
+      }
       await this.saveModel(model);
       this.last = status;
       this.emit('ready', status);

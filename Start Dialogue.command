@@ -15,7 +15,7 @@ if [[ ! -x "$nix" ]]; then
   exit 1
 fi
 print "Opening Dialogue…"
-"$nix" develop --command sh -c '
+"$nix" --extra-experimental-features 'nix-command flakes' develop --command sh -c '
   if [ ! -d node_modules ]; then
     echo "Preparing Dialogue for first use…"
     npm ci --ignore-scripts --no-audit --no-fund || exit 1
