@@ -130,7 +130,7 @@ class LivePreviews {
     if (entry.problem) return { kind: 'failed', title: 'No preview', message: entry.problem.message, log: '' };
     if (!runner || runner.state === 'stopped') return { kind: 'pending', title: 'Preview stopped', message: 'Open the workspace in Dialogue to start it again.' };
     if (runner.state === 'ready' && runner.target) return runner.target;
-    if (runner.state === 'crashed') return { kind: 'failed', title: 'The preview stopped', message: 'The preview server exited.', log: runner.logTail() };
+    if (runner.state === 'crashed') return { kind: 'failed', title: 'The preview stopped', message: 'The preview server exited.', log: '' };
     return { kind: 'pending', title: 'Starting', message: MESSAGES[runner.state] || MESSAGES.starting };
   }
 
@@ -171,7 +171,10 @@ class LivePreviews {
       await this.load(entry, { restarted: true });
       return;
     }
-    if (entry.runner?.state === 'ready') this.scheduleShot(entry, SHOT_DEBOUNCE_MS);
+    if (entry.runner?.state === 'ready') {
+      if (entry.recipe.kind === 'static' && !entry.recipe.browserOutput) await entry.runner.refreshOutput?.();
+      this.scheduleShot(entry, SHOT_DEBOUNCE_MS);
+    }
   }
 
   async pause(id) {

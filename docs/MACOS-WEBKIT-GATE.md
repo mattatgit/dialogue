@@ -2,7 +2,9 @@
 
 5 December 2026 · Dialogue Build to Architecture & Design
 
-**Gate verdict: hold Stage 2B for preview isolation.** The existing web editor and interactive prototypes run in a thin AppKit/WKWebView host. Keep WebKit as the host candidate. Two inherited server behaviours need a decision before a second identity uses a saved prototype.
+**Original gate verdict at 333a5c1.** Stage 2B paused here for preview isolation. Architecture subsequently accepted the gate and approved the corrections. [Completed Stage 2 and current acceptance](LOCAL-DESIGN-ACCEPTANCE.md)
+
+ The existing web editor and interactive prototypes run in a thin AppKit/WKWebView host. Keep WebKit as the host candidate. Two inherited server behaviours need a decision before a second identity uses a saved prototype.
 
 | Boundary | Finding from the current implementation | Proposed acceptance condition |
 | --- | --- | --- |

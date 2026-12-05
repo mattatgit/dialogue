@@ -28,7 +28,7 @@ test('static recipe is ready immediately and targets the resolved root', async (
   assert.equal(runner.target, null);
   await runner.start();
   assert.equal(runner.state, 'ready');
-  assert.deepEqual(runner.target, { kind: 'static', root: await fsp.realpath(path.join(ws.dir, 'site')), boundary: await fsp.realpath(ws.dir) });
+  assert.deepEqual(runner.target, { kind: 'static', root: await fsp.realpath(path.join(ws.dir, 'site')), boundary: await fsp.realpath(ws.dir), published:true, browserFiles:new Set(['index.html']) });
   assert.deepEqual(states, ['ready']);
   await runner.stop();
   assert.equal(runner.state, 'stopped');
@@ -133,7 +133,7 @@ test('readiness timeout rejects with step ready and kills the server', async () 
   await ws.cleanup();
 });
 
-test('ready server receives PORT/HOST/BROWSER and the extra env, and start is idempotent', async () => {
+test('ready server receives PORT/HOST/BROWSER and excludes arbitrary extra env, and start is idempotent', async () => {
   const ws = await serverWorkspace();
   const states = [];
   ws.runner.on('state', (s) => states.push(s));
@@ -144,7 +144,7 @@ test('ready server receives PORT/HOST/BROWSER and the extra env, and start is id
   const { host, port } = ws.runner.target;
   assert.equal(host, '127.0.0.1');
   const body = await fetch(`http://${host}:${port}/`).then((r) => r.json());
-  assert.deepEqual(body, { PORT: String(port), HOST: '127.0.0.1', BROWSER: 'none', EXTRA: 'yes' });
+  assert.deepEqual(body, { PORT: String(port), HOST: '127.0.0.1', BROWSER: 'none' });
   assert.match(ws.runner.logTail(), /listening on 127\.0\.0\.1:\d+/);
   await ws.runner.stop();
   await ws.cleanup();

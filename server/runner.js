@@ -9,7 +9,9 @@ const { randomUUID } = require('node:crypto');
 const { message: workerMessage } = require('./worker-observation.js');
 const { EventEmitter } = require('node:events');
 const { spawnWorker, killWorker } = require('./workers.js');
-const { readProjectFile, openProjectFile, inside } = require('./project-files.js');
+const { previewEnvironment } = require('./preview-environment.js');
+const { outputTarget, openAsset, entryFile } = require('./browser-output.js');
+const { readProjectFile, inside } = require('./project-files.js');
 
 // Files whose contents decide whether `install` must run again.
 const MANIFESTS = ['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'requirements.txt', 'Gemfile.lock'];
@@ -56,12 +58,13 @@ function freePort() {
 }
 
 class Runner extends EventEmitter {
-  constructor({ dir, recipe, stampDir, env = {}, runtime = null, killDelayMs = KILL_DELAY_MS, attribution = {} }) {
+  constructor({ dir, recipe, stampDir, env = {}, runtime = null, killDelayMs = KILL_DELAY_MS, attribution = {}, localV2 = process.env.DIALOGUE_LOCAL_V2 === '1' }) {
     super();
     this.dir = dir;
     this.recipe = recipe;
     this.stampDir = stampDir;
     this.env = env;
+    this.localV2 = localV2;
     this.runtime = runtime; this.attribution = attribution; this.logWrite = Promise.resolve();
     this.abort = new AbortController();
     this.killDelayMs = killDelayMs;
@@ -112,6 +115,7 @@ class Runner extends EventEmitter {
         await this.killGroup(child);
         try { await child.workerFinished; } catch (cleanupError) { error = cleanupError; }
       }
+      await this.releaseSocket();
       this.releaseOwnership();
       // stop() during startup already owns the state; otherwise leave the
       // failure visible but let a later start() try again.
@@ -140,27 +144,41 @@ class Runner extends EventEmitter {
     }
     const boundary = await fsp.realpath(this.dir);
     const root = await fsp.realpath(path.resolve(this.dir, this.recipe.root));
-    if (!inside(root, boundary)) throw this.fail('The preview root leaves its working copy.', 'recipe');
+    if (root !== path.resolve(boundary, this.recipe.root) || !inside(root, boundary)) throw this.fail('The preview root leaves its working copy.', 'recipe');
     if (this.recipe.kind === 'static') {
       await this.runtime?.mac?.admit('preview', { cwd: root }, { workspaceRoot: this.dir });
       return this.runStatic(root);
     }
+    if (this.localV2 && this.recipe.kind === 'server' && this.recipe.transport !== 'socket')
+      throw this.fail('This live server needs a local preview recipe. Declare a browser bundle or an owner-only socket server with explicit browser routes.', 'recipe');
+    this.workerEnv = await previewEnvironment(this);
     await this.install(root);
     // stop() during install bumps the generation; do not go on to launch.
     if (this.generation !== generation) throw this.fail('Stopped during install.', 'install');
+    if (this.recipe.kind === 'bundle') {
+      await this.runCommand(root, this.recipe.start, 'preview');
+      if (this.generation !== generation) throw this.fail('Stopped during build.', 'ready');
+      return this.runStatic(root);
+    }
     await this.launch(root);
+  }
+
+  async refreshOutput() {
+    const root = path.resolve(await fsp.realpath(this.dir), this.recipe.root);
+    const target = await outputTarget(this.dir, root, this.recipe, this.localV2);
+    if (!this.abort.signal.aborted) this.target = target;
   }
 
   async runStatic(root) {
     const entry = this.recipe.entry === '/' ? 'index.html' : this.recipe.entry.replace(/^\//, '');
-    const file = path.join(root, entry);
-    const opened = await openProjectFile(root, file).catch(() => null);
+    const target = await outputTarget(this.dir, root, this.recipe, this.localV2);
+    const opened = await openAsset(target, entryFile(this.recipe.entry)).catch(() => null);
     if (!opened) {
       throw this.fail(`Entry file ${entry} not found under ${this.recipe.root}.`, 'ready');
     }
     await opened.handle.close();
     if (this.abort.signal.aborted) throw this.fail('The preview was stopped.', 'ready');
-    this.target = { kind: 'static', root, boundary: await fsp.realpath(this.dir) };
+    this.target = target;
     this.setState('ready');
   }
 
@@ -169,24 +187,31 @@ class Runner extends EventEmitter {
     const stamp = await installStamp(this.dir, this.recipe);
     const stampFile = path.join(this.stampDir, 'install.sha');
     if ((await fsp.readFile(stampFile, 'utf8').catch(() => null)) === stamp) return;
+    await this.runCommand(cwd, this.recipe.install, 'install');
+    await fsp.mkdir(this.stampDir, { recursive: true });
+    await fsp.writeFile(stampFile, stamp);
+  }
+
+  async runCommand(cwd, command, kind) {
     this.setState('queued');
-    const child = await spawnWorker(this.runtime, '/bin/sh', ['-c', this.recipe.install], { cwd, env: { ...process.env, ...this.env, CI: '1', FORCE_COLOR: '0' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }, { kind: 'install', attribution: this.attribution, workspaceRoot: this.dir, signal: this.abort.signal });
+    const child = await spawnWorker(this.runtime, '/bin/sh', ['-c', command], { cwd, env: this.workerEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }, { kind, attribution: this.attribution, workspaceRoot: this.dir, signal: this.abort.signal });
     this.child = child;
-    this.setState('installing');
+    this.setState(kind === 'install' ? 'installing' : 'starting');
     child.stdout.on('data', (d) => this.appendLog(d));
     child.stderr.on('data', (d) => this.appendLog(d));
     const code = await new Promise((resolve) => child.on('close', resolve));
     await child.workerFinished;
     if (this.child === child) this.child = null;
-    if (code !== 0) throw this.fail(child.workerRecord ? workerMessage(child.workerRecord) : `Install command exited with ${code}.`, 'install', code);
-    await fsp.mkdir(this.stampDir, { recursive: true });
-    await fsp.writeFile(stampFile, stamp);
+    if (code !== 0) throw this.fail(child.workerRecord ? workerMessage(child.workerRecord) : `${kind === 'install' ? 'Install' : 'Build'} command exited with ${code}.`, kind, code);
   }
 
   async launch(cwd) {
-    const port = await freePort();
+    const socket = this.recipe.transport === 'socket';
+    if (socket) this.socketDir = await fsp.mkdtemp('/tmp/dialogue-socket-');
+    const socketPath = socket ? path.join(this.socketDir, 'preview.sock') : null;
+    const port = socket ? null : await freePort();
     this.setState('queued');
-    const env = { ...process.env, ...this.env, PORT: String(port), HOST: '127.0.0.1', BROWSER: 'none', FORCE_COLOR: '0', CI: '1' };
+    const env = { ...this.workerEnv, ...(socket ? {DIALOGUE_PREVIEW_SOCKET:socketPath} : {PORT:String(port), HOST:'127.0.0.1'}), BROWSER: 'none', FORCE_COLOR: '0', CI: '1' };
     // detached: the shell gets its own process group so stop() can take
     // down whatever it forked (node, esbuild, watchers) in one signal.
     const child = await spawnWorker(this.runtime, '/bin/sh', ['-c', this.recipe.start], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }, { kind: 'preview', attribution: this.attribution, workspaceRoot: this.dir, signal: this.abort.signal });
@@ -204,13 +229,14 @@ class Runner extends EventEmitter {
       child.workerReason = 'timeout'; await this.killGroup(child); await child.workerFinished;
       throw this.fail(`Dev server did not answer on port ${port} within ${this.recipe.readyTimeoutSeconds}s.`, 'ready');
     }
-    this.target = { kind: 'server', host, port };
+    this.target = socket ? {kind:'managed', socketPath, browserRoutes:new Set(this.recipe.browserRoutes)} : { kind: 'server', host, port };
     this.setState('ready');
     exited.then(async ({ code, signal }) => {
       let cleanupError;
       try { await child.workerFinished; } catch (error) { cleanupError = error; }
+      if (this.child !== child) return; // stop() already owns this generation's cleanup
+      await this.releaseSocket();
       this.releaseOwnership();
-      if (this.child !== child) return; // stop() already took over
       this.child = null;
       this.target = null;
       this.starting = null;
@@ -235,7 +261,7 @@ class Runner extends EventEmitter {
 
   probe(host, port) {
     return new Promise((resolve) => {
-      const req = http.request({ host, port, path: this.recipe.entry, method: 'GET', headers: { host: `localhost:${port}` }, timeout: 2000 }, (res) => {
+      const req = http.request({ ...(this.socketDir ? {socketPath:path.join(this.socketDir,'preview.sock')} : {host, port}), path: this.recipe.entry, method: 'GET', headers: { host: `localhost:${port}` }, timeout: 2000 }, (res) => {
         res.resume();
         resolve(res.statusCode < 400);
       });
@@ -260,6 +286,11 @@ class Runner extends EventEmitter {
     }
   }
 
+  async releaseSocket() {
+    if (this.socketDir) await fsp.rm(this.socketDir, {recursive:true, force:true});
+    this.socketDir = null;
+  }
+
   releaseOwnership() { if (this.runtime?.previewOwners?.get(this.dir) === this) this.runtime.previewOwners.delete(this.dir); }
 
   stop() {
@@ -280,7 +311,7 @@ class Runner extends EventEmitter {
     if (child) await this.killGroup(child);
     if (child) await child.workerFinished;
     await pending?.catch(() => {});
-    await this.logWrite; this.releaseOwnership();
+    await this.logWrite; await this.releaseSocket(); this.releaseOwnership();
     this.setState('stopped');
   }
 }

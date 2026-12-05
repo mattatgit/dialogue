@@ -1,6 +1,12 @@
 (() => {
   const nativeFetch = window.fetch.bind(window);
+  const localDesign=Boolean(document.documentElement.dataset.localDesign);
   const signInPage = Boolean(document.querySelector('[data-email-signin]'));
+  if(signInPage && localDesign){
+    document.querySelector('[data-email-signin]').remove();
+    document.querySelector('[data-code-signin]').remove();
+    document.querySelector('.account-divider')?.remove();
+  }
   const next = () => {
     const requested = new URLSearchParams(location.search).get('next');
     try { const url = new URL(requested || '/projects.html', location.origin); if (url.origin === location.origin && url.pathname.endsWith('.html') && url.pathname !== '/index.html') return url.pathname + url.search; } catch {}
@@ -34,7 +40,7 @@
     if (button?.disabled) return;
     if (button) button.disabled = true;
     tell('');
-    try { await task(); } catch (error) { tell(error.name === 'NotAllowedError' ? 'The passkey request was cancelled or timed out. You can try again or use an email code.' : error.message, true); }
+    try { await task(); } catch (error) { tell(error.name === 'NotAllowedError' ? 'The passkey request was cancelled or timed out. You can try again.' : error.message, true); }
     finally { if (button) button.disabled = false; }
   };
   const button = (label, run, secondary = false) => {
@@ -50,7 +56,7 @@
         ...(r.attestationObject ? { attestationObject: b64(r.attestationObject), transports: r.getTransports?.() || [] } : { authenticatorData: b64(r.authenticatorData), signature: b64(r.signature), userHandle: r.userHandle ? b64(r.userHandle) : null }) } };
   };
   const passkey = async (register = false) => {
-    if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('Passkeys are not available in this browser. Use an email code to sign in.');
+    if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('Passkeys are not available in this browser. Choose another supported sign-in method.');
     const { options, challengeId } = await api(register ? '/api/account/passkeys/options' : '/api/auth/passkey/options', 'POST');
     const publicKey = { ...options, challenge: bytes(options.challenge) };
     if (register) { publicKey.user = { ...options.user, id: bytes(options.user.id) }; publicKey.excludeCredentials = (options.excludeCredentials || []).map(c => ({ ...c, id: bytes(c.id) })); }
@@ -106,7 +112,7 @@
     if (session.development) {
       const title = document.createElement('h3'); title.textContent = 'Local development';
       const choices = document.createElement('div'); choices.className = 'account-actions';
-      for (const person of session.developmentAccounts.filter(p => p.email !== session.user.email)) choices.append(button(`Switch to ${person.name}`, async () => { await api('/api/auth/development-session', 'POST', { email: person.email }); location.reload(); }, true));
+      for (const person of session.developmentAccounts.filter(p => localDesign ? p.id !== session.user.id : p.email !== session.user.email)) choices.append(button(`Switch to ${person.name}`, async () => { await api('/api/auth/development-session', 'POST', localDesign ? {id:person.id} : { email: person.email }); location.reload(); }, true));
       host.append(title, choices);
     }
   };
@@ -114,10 +120,10 @@
   window.DialogueAccountReady = api('/api/auth/session').then(async session => {
     if (signInPage) {
       if (session.user && new URLSearchParams(location.search).get('reauth') !== '1') { location.replace(next()); return; }
-      if (session.user) document.querySelector('#signin-email').value = session.user.email;
+      if (session.user && !localDesign) document.querySelector('#signin-email').value = session.user.email;
       if (session.development) {
         const host = document.querySelector('[data-development-accounts]'); host.hidden = false;
-        for (const person of session.developmentAccounts) host.querySelector('[data-development-buttons]').append(button(`Continue as ${person.name}`, async () => { await api('/api/auth/development-session', 'POST', { email: person.email }); location.assign(next()); }));
+        for (const person of session.developmentAccounts) host.querySelector('[data-development-buttons]').append(button(`Continue as ${person.name}`, async () => { await api('/api/auth/development-session', 'POST', localDesign ? {id:person.id} : { email: person.email }); location.assign(next()); }));
       }
       return;
     }

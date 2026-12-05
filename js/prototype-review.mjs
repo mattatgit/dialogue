@@ -3,6 +3,8 @@ import { readGrid, writeGrid } from './review-preferences.mjs';
 import { replyMarkdown } from './reply-markdown.mjs';
 
 // Branch activity combines the live Draft, private edit snapshots, published Versions, and execution records.
+const localDesign = Boolean(document.documentElement.dataset.localDesign);
+const designApi = () => '/api/design/projects/'+encodeURIComponent(new URLSearchParams(location.search).get('id'));
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -50,10 +52,17 @@ function updateGeometry() {
   const contentWidth = Math.max(width, 220), contentHeight = Math.max(height, 300);
   // Keep the prototype at its Interact-mode position when either side rail
   // opens, so the canvas narrows without moving the preview itself.
-  const canvasShift = Math.max(0, canvas.getBoundingClientRect().left - 8);
+  const canvasShift = localDesign ? 0 : Math.max(0, canvas.getBoundingClientRect().left - 8);
   const layoutWidth = Math.max(contentWidth + canvasShift, 220);
   plane.style.width = `${contentWidth}px`; plane.style.height = `${contentHeight}px`;
   const baseGeometry = stageGeometry(layoutWidth, contentHeight, viewport, origin);
+  if (localDesign) {
+    const zoom = Number(document.body.dataset.zoom || 1);
+    const delta = baseGeometry.scale*(zoom-1);
+    baseGeometry.x -= viewport.width*delta/2;
+    baseGeometry.y -= viewport.height*delta/2;
+    baseGeometry.scale *= zoom;
+  }
   geometry = { ...baseGeometry, x: baseGeometry.x - canvasShift, gridX: baseGeometry.gridX - canvasShift };
   Object.assign(host.style, { width: `${viewport.width}px`, height: `${viewport.height}px`,
     left: `${geometry.x}px`, top: `${geometry.y}px`, transform: `scale(${geometry.scale})`,
@@ -199,7 +208,7 @@ function setMode(next, refresh = true) {
   mode = next; document.body.dataset.mode = mode;
   if (mode !== 'comment') clearAnchor();
   $$('[data-mode-button]').forEach(b => b.setAttribute('aria-pressed', b.dataset.modeButton === mode));
-  rail.hidden = mode !== 'comment';
+  rail.hidden = !localDesign && mode !== 'comment';
   hit.hidden = mode !== 'comment' || !active?.terminal || !!viewedSnapshot;
   $('.review-tools').hidden = mode !== 'comment' || !active?.terminal || !!viewedSnapshot;
   window.dispatchEvent(new CustomEvent('dialogue:mode', { detail: mode }));
@@ -268,7 +277,7 @@ async function refreshActivity() {
   const id = historyWorkspaceId;
   if (!id) return;
   const sequence = ++activitySequence;
-  const saved = await json(`/api/workspaces/${id}/activity`);
+  const saved = localDesign ? {draft:{},edits:[],versions:[],...await json(designApi()+'/conversation')} : await json(`/api/workspaces/${id}/activity`);
   if (historyWorkspaceId !== id || sequence !== activitySequence) return;
   if (!saved.draft || !Array.isArray(saved.edits) || !Array.isArray(saved.versions) || !Array.isArray(saved.requests))
     throw new Error('Invalid activity response.');
@@ -293,13 +302,13 @@ function renderHistory() {
     const name = request.actor?.name || 'Member';
     const label = { selection: 'Selection', area: 'Area', arrow: 'Arrow' }[request.anchor?.type] || 'Prompt';
     const initials = name.trim().split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase();
-    const files = (request.attachments || []).map((f,i) => `<a class="message-file" href="/api/workspaces/${historyWorkspaceId}/requests/${request.id}/attachments/${i}" download>${esc(f.name)}</a>`).join('');
+    const files = (request.attachments || []).map((f,i) => `<a class="message-file" href="${localDesign ? designApi()+'/attachment/'+request.id+'/'+i : '/api/workspaces/'+historyWorkspaceId+'/requests/'+request.id+'/attachments/'+i}" download>${localDesign && /\.(?:png|jpe?g|webp)$/i.test(f.name)?'<img class="design-image" alt="" src="'+designApi()+'/image/'+request.id+'/'+i+'">':''}${esc(f.name)}</a>`).join('');
     const figma = request.figmaUrl ? `<a class="message-file" href="${esc(request.figmaUrl)}" target="_blank" rel="noopener noreferrer"><img src="assets/conversation-figma.svg" alt="">${esc(parseFigmaLink(request.figmaUrl)?.label || 'Figma design')}</a>` : '';
-    const user = `<article class="conversation-message is-user" data-message-user="${esc(request.id)}"><header><span class="message-avatar" aria-hidden="true">${request.actor?.avatarUrl ? `<img class="message-user-photo" src="${esc(request.actor.avatarUrl)}" alt="">` : esc(initials)}</span><div><strong>${esc(name)}</strong> <time datetime="${esc(request.createdAt)}">${esc(formatTime(request.createdAt))}</time><div><span class="message-kind">${label}</span></div></div></header><div class="message-body">${esc(request.displayFeedback || request.feedback)}</div>${figma}${files}</article>`;
+    const user = `<article class="conversation-message is-user" data-message-user="${esc(request.id)}"><header><span class="message-avatar" aria-hidden="true">${request.actor?.avatarUrl ? `<img class="message-user-photo" src="${esc(request.actor.avatarUrl)}" alt="">` : esc(initials)}</span><div><strong>${esc(name)}</strong> <time datetime="${esc(request.createdAt)}">${esc(formatTime(request.createdAt))}</time><div><span class="message-kind"${localDesign && label==='Prompt'?' hidden':''}>${label}</span></div></div></header><div class="message-body">${esc(request.displayFeedback || request.feedback)}</div>${figma}${files}</article>`;
     const busy = request.status === 'running';
     const snapshot = request.status === 'completed' && /^[a-f0-9]{40}$/.test(request.snapshotSha || '') ? request.snapshotSha : null;
-    const reply = busy ? request.workingDetail || 'Working on your request…' : request.status === 'failed' ? request.error || 'The request failed.' : request.reply || request.summary || 'The agent finished without a reply.';
-    const build = snapshot ? `<button type="button" class="message-view-build" data-preview-id="${snapshot}">View build<span aria-hidden="true"><img src="assets/conversation-build-arrow.svg" alt=""></span></button>` : '';
+    const reply = busy ? request.workingDetail || 'Working on your request…' : request.status === 'failed' ? request.error || 'The request failed.' : localDesign && ['cancelled','stopped'].includes(request.status) ? 'Request stopped.' : request.reply || request.summary || 'The agent finished without a reply.';
+    const build = !localDesign && snapshot ? `<button type="button" class="message-view-build" data-preview-id="${snapshot}">View build<span aria-hidden="true"><img src="assets/conversation-build-arrow.svg" alt=""></span></button>` : '';
     const avatar = busy
       ? '<picture class="message-dialogue-avatar message-working-avatar" aria-hidden="true"><source media="(prefers-reduced-motion: reduce)" srcset="assets/history-wait-static.svg"><img src="assets/history-wait.svg" alt=""></picture>'
       : '<img class="message-dialogue-avatar" src="assets/conversation-dialogue.svg" alt="">';
@@ -310,6 +319,17 @@ function renderHistory() {
   for (const card of cards.querySelectorAll('.is-working[data-message-reply]')) {
     const avatar = workingAvatars.get(card.dataset.messageReply);
     if (avatar) card.querySelector('.message-dialogue-avatar').replaceWith(avatar);
+  }
+  if (localDesign && active?.terminal) {
+    for (const request of requests.filter(r=>r.status==='failed')) {
+      const card=cards.querySelector('[data-message-reply="'+CSS.escape(request.id)+'"]');
+      if (!card) continue;
+      const retry=document.createElement('button');retry.type='button';retry.textContent='Retry';retry.className='design-retry';
+      retry.onclick=async()=>{ retry.disabled=true;
+        try { const res=await fetch(designApi()+'/retry/'+request.id,{method:'POST'});const data=await res.json();if(!res.ok)throw Error(data.error);upsertRequest(data.request); }
+        catch(error){toast(error.message);retry.disabled=false;}
+      };card.append(retry);
+    }
   }
   if (!ordered.length) cards.innerHTML = '<p class="conversation-empty">Ask a question, request a change, or select part of the prototype to start a conversation.</p>';
   if (initial || followsLatest && atBottom) messageScroll.scrollTop = messageScroll.scrollHeight;
@@ -384,11 +404,19 @@ addEventListener('dialogue:workspace', async event => {
     $('[data-viewing-build]').hidden = false;
   }
   origin = { x: 0, y: 0 }; rootRadius = {};
-  setMode(params.get('mode') === 'test' ? 'test' : 'comment', false);
-  fetch('/api/agent', { cache: 'no-store' }).then(r => r.json()).then(r => { const id = r.model?.split('/').at(-1) || 'AI model'; const label = id.replace(/^gpt-([0-9.]+)-(.+)$/, (_,version,name) => `ChatGPT ${version} ${name.split('-').map(w=>w[0].toUpperCase()+w.slice(1)).join(' ')}`); $('[data-conversation-model]').textContent = label; $('[data-conversation-model]').title = r.model || label; }).catch(() => {});
+  setMode(!active.terminal || params.get('mode') === 'test' ? 'test' : 'comment', false);
+  if (localDesign && active.terminal) {
+    Promise.all([json('/api/agent'),json('/api/agent/models')]).then(([state,catalogue])=>{
+      const choice=catalogue.models?.find(m=>m.id===state.model), fallback=(state.model?.split('/').pop() || 'Choose model').replaceAll('-',' ');
+      const providers={'openai-codex':'ChatGPT',anthropic:'Claude','github-copilot':'Copilot',openrouter:'OpenRouter','google-gemini-cli':'Gemini'};
+      const label=[providers[state.model?.split('/')[0]],choice?.name || fallback].filter(Boolean).join(' · ');
+      $('[data-conversation-model]').textContent=label;
+    }).catch(()=>{});
+  } else if(!localDesign) fetch('/api/agent', { cache: 'no-store' }).then(r => r.json()).then(r => { const id = r.model?.split('/').at(-1) || 'AI model'; const label = id.replace(/^gpt-([0-9.]+)-(.+)$/, (_,version,name) => `ChatGPT ${version} ${name.split('-').map(w=>w[0].toUpperCase()+w.slice(1)).join(' ')}`); $('[data-conversation-model]').textContent = label; $('[data-conversation-model]').title = r.model || label; }).catch(() => {});
   updateGeometry();
   try { await refreshActivity(); } catch (error) { toast(`Could not load activity: ${error.message}`); }
 });
+addEventListener('dialogue:design-refresh',()=>refreshActivity().catch(e=>toast(e.message)));
 addEventListener('dialogue:request', event => upsertRequest(event.detail));
 addEventListener('dialogue:activity', event => {
   if (historyWorkspaceId !== active?.id || !activity || !Object.hasOwn(event.detail || {}, 'terminalActivity')) return;
@@ -423,6 +451,7 @@ addEventListener('message', event => {
   const m = event.data;
   if (event.source !== frame.contentWindow || !frame.src.startsWith('http')
     || event.origin !== new URL(frame.src).origin || m?.scope !== 'dialogue-review' || m.channel !== channel) return;
+  if (frame.dataset.managed === 'true') return;
   if (m.type === 'layout' && validRect(m.origin)) {
     bridgeReady = true;
     $('[data-tool="selection"]').disabled = !!viewedSnapshot || !active?.terminal;
@@ -498,7 +527,7 @@ async function submitMessage(event, form, input, button) {
   submitting = true; followsLatest = true;
   updateComposerState();
   try {
-    const response = await fetch(`/api/workspaces/${active.id}/requests`, {
+    const response = await fetch(localDesign ? designApi()+'/requests' : `/api/workspaces/${active.id}/requests`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
@@ -593,6 +622,7 @@ $('[data-return-current]').addEventListener('click', async () => {
 });
 scroll.addEventListener('scroll', positionComposer);
 new ResizeObserver(updateGeometry).observe(canvas);
+addEventListener('dialogue:zoom',updateGeometry);
 addEventListener('keydown', event => {
   if ($('.review-share-dialog').open) return;
   if (event.key === 'Escape') { clearAnchor(); closeMenus(); return; }
@@ -658,7 +688,7 @@ document.addEventListener('click', event => { if (!composer.contains(event.targe
 $('[data-stop-request]').addEventListener('click', async event => {
   event.target.disabled = true;
   try {
-    const response = await fetch(`/api/workspaces/${historyWorkspaceId}/requests/stop`, { method: 'POST' });
+    const response = await fetch(localDesign ? designApi()+'/stop' : `/api/workspaces/${historyWorkspaceId}/requests/stop`, { method: 'POST' });
     if (!response.ok) throw new Error((await response.json()).error || 'Could not stop the request.');
     await refreshActivity();
   } catch (error) { toast(error.message); }

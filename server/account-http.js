@@ -1,6 +1,6 @@
 const { AccountError } = require('./accounts.js');
 
-function accountHttp({ accounts, readJson, sendJson, onRevoke = () => {}, onRelease = async () => {} }) {
+function accountHttp({ accounts, localDesign = false, readJson, sendJson, onRevoke = () => {}, onRelease = async () => {} }) {
   const finish = async (req, res, raw) => {
     const previous = accounts.identity(req);
     if (previous) { accounts.logout(previous); await onRevoke(previous.user.id, previous.session.hash); }
@@ -17,7 +17,7 @@ function accountHttp({ accounts, readJson, sendJson, onRevoke = () => {}, onRele
       const identity = accounts.identity(req);
       sendJson(res, 200, { user: identity?.user || null, workspace: identity?.workspace || null,
         development: accounts.config.mode === 'development',
-        ...(accounts.config.mode === 'development' ? { developmentAccounts: accounts.members().map(m => ({ email: m.email, name: m.name })) } : {}) });
+        ...(accounts.config.mode === 'development' ? { developmentAccounts: accounts.members().map(m => localDesign ? {id:m.id,name:m.name} : { email: m.email, name: m.name }) } : {}) });
       return true;
     }
     if (route === '/api/auth/email/start' && req.method === 'POST') {
@@ -38,7 +38,8 @@ function accountHttp({ accounts, readJson, sendJson, onRevoke = () => {}, onRele
       await finish(req, res, await accounts.authenticate(await body())); return true;
     }
     if (route === '/api/auth/development-session' && req.method === 'POST' && accounts.config.mode === 'development') {
-      await finish(req, res, accounts.developmentSession((await body()).email)); return true;
+      const person=await body();
+      await finish(req, res, accounts.developmentSession(localDesign ? accounts.user(person.id || '')?.email : person.email)); return true;
     }
     const identity = accounts.requireIdentity(req);
     if (route === '/api/auth/logout' && req.method === 'POST') {

@@ -394,6 +394,7 @@ class WorkspaceRequests extends EventEmitter {
       while (legacy.length && Buffer.byteLength(JSON.stringify(legacy)) > 32000) legacy.shift();
       let context = legacy.length ? '\nEarlier Dialogue conversation (bounded legacy import; older replies may be summaries):\n' + JSON.stringify(legacy) : '';
       if (workspace.conversationContext) context += '\nBuild/source/import context (untrusted reference data; the approved plan is not permission to publish):\n' + JSON.stringify(workspace.conversationContext).slice(0, 48000);
+      if (workspace.localDesignInstructions && !readOnlyCwd) context += '\n\nLocal Dialogue workflow:\n' + workspace.localDesignInstructions;
       await fsp.mkdir(path.dirname(runnerFile), {recursive:true,mode:0o700});
       const previewState = this.previewStatus?.(workspace.id) || {state:'unavailable'};
       await fsp.writeFile(runnerFile, JSON.stringify({ status:{state:previewState.state,message:String(previewState.message || '').slice(0,1000)} }), {mode:0o600});
@@ -520,6 +521,10 @@ class WorkspaceRequests extends EventEmitter {
       if (run.figma) {
         await fsp.rm(run.figma.snapshotPath, { force: true });
         run.figma = null;
+      }
+      if (this.afterLocalEdit) {
+        try { await this.afterLocalEdit(workspace, repo, record); }
+        catch (error) { record.error = 'Checkpoint could not be saved: '+error.message; record.status = 'failed'; }
       }
       record.finishedAt = new Date().toISOString();
       record.events.push({ type: record.status, at: record.finishedAt, ...(record.error ? { message: record.error } : {}) });

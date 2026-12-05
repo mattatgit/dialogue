@@ -12,6 +12,10 @@ async function openProjectFile(root, file) {
     const opened = await fs.realpath(process.platform === 'linux' ? `/proc/self/fd/${handle.fd}` : file);
     if (!inside(opened, boundary)) throw new Error('Project file leaves its working copy.');
     const stat = await handle.stat();
+    if (process.platform !== 'linux') {
+      const named = await fs.stat(opened);
+      if (named.dev !== stat.dev || named.ino !== stat.ino) throw new Error('Project file changed while opening.');
+    }
     if (!stat.isFile()) throw new Error('Project file is not a regular file.');
     return { handle, size: stat.size, file: opened };
   } catch (error) { await handle?.close(); throw error; }

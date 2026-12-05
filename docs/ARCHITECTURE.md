@@ -2,9 +2,9 @@
 
 ## Dialogue V2 for Mac — Stage 1 decision record, 5 December 2026
 
-**Proposed foundation.** Present one existing Build as one V2 project. Keep its private Git storage, working copy and conversation keys. This gives Matt and Saori a flat Projects screen early, with no bulk move of their work. Architecture approved Stage 1. The Stage 2 scope below awaits review. Earlier dated sections describe V1 and remain relevant to its hosted pilot.
+**Proposed foundation.** Present one existing Build as one V2 project. Keep its private Git storage, working copy and conversation keys. This gives Matt and Saori a flat Projects screen early, with no bulk move of their work. Architecture accepted the foundations and approved the Stage 2 local workflow. Earlier dated sections describe V1 and remain relevant to its hosted pilot.
 
-**Stage 2 update.** Matt and Architecture approved the foundations and the local design milestone. The native WebKit experiment reached the preview-isolation review gate. [Stage 2A results and decisions](MACOS-WEBKIT-GATE.md)
+**Stage 2 update.** Matt and Architecture approved the foundations and the local design milestone. The accepted AppKit/WebKit gate led to explicit browser output, project-specific worker environments and verified passive viewing. The local V2 implementation, review launcher and acceptance evidence are ready for design review. [Original gate](MACOS-WEBKIT-GATE.md) · [Stage 2 handback and screenshots](LOCAL-DESIGN-ACCEPTANCE.md)
 
 ### Baseline and references
 

@@ -2,9 +2,10 @@
 // how Dialogue serves a live preview of it. Written by the agent during
 // preview setup, versioned with the code, read per ref. Node builtins only.
 const path = require('node:path');
+const { outputSpec, asset } = require('./browser-output.js');
 
 const RECIPE_PATH = '.dialogue/preview.json';
-const KINDS = new Set(['static', 'server']);
+const KINDS = new Set(['static', 'server', 'bundle']);
 const RELOADS = new Set(['dialogue', 'self']);
 
 function optionalCommand(value, name) {
@@ -25,7 +26,7 @@ function parseRecipe(text) {
   try {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('The recipe must be a JSON object.');
     if (raw.version !== 1) throw new Error('"version" must be 1.');
-    if (!KINDS.has(raw.kind)) throw new Error('"kind" must be "static" or "server".');
+    if (!KINDS.has(raw.kind)) throw new Error('"kind" must be "static", "bundle" or "server".');
 
     const rootInput = raw.root ?? '.';
     if (typeof rootInput !== 'string' || path.isAbsolute(rootInput)) throw new Error('"root" must be a path relative to the repository.');
@@ -47,7 +48,16 @@ function parseRecipe(text) {
     const start = optionalCommand(raw.start, 'start');
     if (raw.kind === 'server' && !start) throw new Error('A "server" recipe needs a "start" command that listens on $PORT.');
 
-    return { ok: true, recipe: { version: 1, kind: raw.kind, root, install, start, entry, reload, readyTimeoutSeconds } };
+    const output = raw.browserOutput === undefined ? {} : {browserOutput: outputSpec(raw.browserOutput)};
+    if (raw.kind === 'bundle' && (!start || !output.browserOutput)) throw Error('A bundle needs a finite build command in start and declared browserOutput.');
+    if (raw.transport !== undefined) {
+      if (raw.kind !== 'server' || raw.transport !== 'socket') throw Error('Managed local previews use socket transport.');
+      if (!Array.isArray(raw.browserRoutes) || !raw.browserRoutes.includes(entry) || raw.browserRoutes.length > 8192 ||
+          !raw.browserRoutes.every(route => route === '/' || (typeof route === 'string' && route.startsWith('/') && asset(route.slice(1))))) throw Error('Declare each public browser route, including the entry.');
+      output.transport = 'socket';
+      output.browserRoutes = [...new Set(raw.browserRoutes)];
+    }
+    return { ok: true, recipe: { version: 1, kind: raw.kind, root, install, start, entry, reload, readyTimeoutSeconds, ...output } };
   } catch (error) {
     return { ok: false, error: error.message };
   }

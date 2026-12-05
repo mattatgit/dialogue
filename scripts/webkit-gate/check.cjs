@@ -33,9 +33,9 @@ async function main(){
  try {
  for(const kind of ['static','managed']){
    const dir=path.join(profile,kind); await fs.mkdir(dir);sh(dir,'init','-q','-b','main');
-   const recipe=kind==='static'?{version:1,kind:'static',root:'.'}:{version:1,kind:'server',root:'.',start:'node serve.cjs',reload:'dialogue'};
+   const recipe=kind==='static'?{version:1,kind:'static',root:'.'}:{version:1,kind:'server',root:'.',start:'node serve.cjs',reload:'dialogue',transport:'socket',browserRoutes:['/']};
    const files={'index.html':prototype(kind),'.dialogue/preview.json':JSON.stringify(recipe)};
-   if(kind==='managed')files['serve.cjs']="require('node:http').createServer((req,res)=>{res.setHeader('content-type','text/html');res.end(require('node:fs').readFileSync('index.html'))}).listen(Number(process.env.PORT),'127.0.0.1')";
+   if(kind==='managed')files['serve.cjs']="require('node:http').createServer((req,res)=>{res.setHeader('content-type','text/html');res.end(require('node:fs').readFileSync('index.html'))}).listen(process.env.DIALOGUE_PREVIEW_SOCKET)";
    await commit(dir,files);
    const url=await fs.realpath(dir);seeds.push(url);
    await store.insert({slug:kind,name:kind+' study',local:true,repo:{url,host:'local',owner:'Dialogue',repo:kind},createdAt:new Date().toISOString(),previewSetup:{status:'ready'}});

@@ -1,4 +1,5 @@
 // Settings V2: per-person identity/connection; grid keeps browser-local storage.
+const localDesign=Boolean(document.documentElement.dataset.localDesign);
 const $ = selector => document.querySelector(selector);
 const node = (tag,text='',className='') => {const n=document.createElement(tag);n.textContent=text;if(className)n.className=className;return n;};
 const initials = name => name.trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
@@ -17,8 +18,9 @@ async function renderMembers() {
   members=(await api('/api/account/members')).members.sort((a,b)=>Number(b.role==='owner')-Number(a.role==='owner'));
   $('[data-settings-members]').replaceChildren(...members.map(user=>{
     const row=node('div','','settings-row-card settings-member'),avatar=node('span','','settings-member-avatar'),copy=node('span','','settings-member-copy');photo(avatar,user);
-    copy.append(node('strong',user.name),node('small',user.email));row.append(avatar,copy,node('span',user.role==='owner'?'Owner':user.verified?'Editor':'Invited','settings-member-role'));return row;
+    copy.append(node('strong',user.name),node('small',localDesign?(user.role==='owner'?'Owner':'Member'):user.email));row.append(avatar,copy,node('span',user.role==='owner'?'Owner':user.verified?'Editor':'Invited','settings-member-role'));return row;
   }));
+  if(localDesign)return;
   const tools=$('[data-member-tools]');tools.replaceChildren();
   if(session.workspace.role==='owner') {
     tools.append(node('h3','Workspace members'));
@@ -58,7 +60,7 @@ async function avatarUpload(file) {
   } finally {bitmap.close();}
 }
 function bindProfile() {
-  const name=$('#account-name');name.value=session.user.name;$('#account-email').value=session.user.email;renderAvatar();
+  const name=$('#account-name');name.value=session.user.name;if(!localDesign)$('#account-email').value=session.user.email;renderAvatar();
   let timer,queued=Promise.resolve(),saved=session.user.name;
   const save=()=>{clearTimeout(timer);queued=queued.catch(()=>{}).then(async()=>{
     const value=name.value.trim();if(value===saved){$('#name-feedback').textContent='';$('[data-profile-save]').textContent='Saved';return;}
@@ -122,13 +124,22 @@ async function refreshConnection() {
 async function init() {
   if(document.readyState==='loading')await new Promise(r=>document.addEventListener('DOMContentLoaded',r,{once:true}));
   session=await window.DialogueAccountReady;if(!session?.user)return;api=window.DialogueAccount.api;
+  if(localDesign){
+    const {nav,node:make,version}=await import('./design-shell.mjs');
+    const side=make('nav',{className:'design-nav',ariaLabel:'Navigation'});document.body.append(side);await nav(side,'settings');
+    document.body.classList.add('design-settings');
+    const section=make('section',{className:'settings-section'},make('h2',{textContent:'App'}),make('div',{className:'settings-row-card'},make('span',{textContent:'Dialogue '+version+' is installed'}),make('button',{type:'button',disabled:true,textContent:'Update unavailable'})));
+    $('#members').before(section);
+    $('#members').append(make('div',{className:'settings-row-card'},make('span',{textContent:'Invite someone to Dialogue'}),make('button',{type:'button',disabled:true,textContent:'Invite unavailable'})));
+    $('#account-email').remove();document.querySelector('label[for=account-email]')?.remove();
+  }
   bindProfile();providerState={disconnected:true,model:null};$('[data-settings-providers]').replaceChildren(...popular.map(([id,name,icon])=>providerRow({id,name,available:false},icon)));await Promise.all([renderPasskeys(),renderMembers(),refreshConnection()]);
   $('[data-check-connection]').addEventListener('click',e=>act(e.currentTarget,async()=>{await api('/api/agent/check','POST');await refreshConnection();}));
   const menu=$('[data-profile-menu]'),profile=$('[data-profile-button]');const close=()=>{menu.hidden=true;profile.setAttribute('aria-expanded','false');};
   profile.addEventListener('click',()=>{menu.hidden=!menu.hidden;profile.setAttribute('aria-expanded',String(!menu.hidden));});
   document.addEventListener('click',e=>{if(!menu.contains(e.target)&&!profile.contains(e.target))close();});document.addEventListener('keydown',e=>{if(e.key==='Escape'){close();for(const detail of document.querySelectorAll('.settings-manage[open]'))detail.open=false;}});
   $('[data-sign-out]').addEventListener('click',e=>act(e.currentTarget,async()=>{await api('/api/auth/logout','POST');location.assign('/');}));
-  if(session.development){const host=$('[data-local-accounts]');host.append(node('h3','Local development'));for(const user of session.developmentAccounts.filter(u=>u.email!==session.user.email))host.append(textButton(`Switch to ${user.name}`,async()=>{await api('/api/auth/development-session','POST',{email:user.email});location.reload();}));}
+  if(session.development){const host=$('[data-local-accounts]');host.append(node('h3','Local development'));for(const user of session.developmentAccounts.filter(u=>localDesign?u.id!==session.user.id:u.email!==session.user.email))host.append(textButton(`Switch to ${user.name}`,async()=>{await api('/api/auth/development-session','POST',localDesign?{id:user.id}:{email:user.email});location.reload();}));}
   const links=[...document.querySelectorAll('.settings-subnav a')],sections=[...document.querySelectorAll('.settings-section')];
   const update=()=>{let selected=sections[0];for(const section of sections)if(section.getBoundingClientRect().top<=160)selected=section;for(const link of links){const active=link.hash==='#'+selected.id;link.classList.toggle('is-active',active);if(active)link.setAttribute('aria-current','location');else link.removeAttribute('aria-current');}};
   window.addEventListener('scroll',update,{passive:true});update();

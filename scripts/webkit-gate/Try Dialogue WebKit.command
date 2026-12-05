@@ -8,7 +8,7 @@ case "$mode" in
   *) echo 'Use --manual or --check.' >&2; exit 2 ;;
 esac
 gate_out=$(mktemp -d /private/tmp/dialogue-webkit.XXXXXXXX)
-mkdir -m 700 "$gate_out"/{home,preview,oauth,lifecycle}
+mkdir -m 700 "$gate_out"/{home,preview,oauth,lifecycle,design}
 echo "Disposable WebKit evidence will be saved in $gate_out"
 xcrun swiftc -module-cache-path "$gate_out/modules" scripts/webkit-gate/Gate.swift -o "$gate_out/Gate"
 nix_bin=$(command -v nix || true)
@@ -26,6 +26,7 @@ nix_bin=$(command -v nix || true)
     run_fixture check preview
     run_fixture oauth oauth
     run_fixture lifecycle lifecycle
+    run_fixture design design
     echo "WebKit checks completed. Results are in $out"
   fi
 ' bash "$gate_out" "$mode"

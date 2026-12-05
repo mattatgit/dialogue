@@ -36,10 +36,18 @@ const figmaToken = process.env.FIGMA_ACCESS_TOKEN;
 delete process.env.FIGMA_ACCESS_TOKEN;
 
 const ROOT = __dirname;
+const localV2 = process.env.DIALOGUE_LOCAL_V2 === '1';
+if (localV2 && (process.env.DIALOGUE_WORKER_MODE !== 'macos-trusted' || !process.env.DIALOGUE_DATA))
+  throw Error('Local V2 requires a dedicated data directory and trusted Mac workers.');
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 4173);
 fs.mkdirSync(path.resolve(process.env.DIALOGUE_DATA || path.join(ROOT, '.dialogue-data')), { recursive: true, mode: 0o700 });
 const DATA_ROOT = fs.realpathSync(path.resolve(process.env.DIALOGUE_DATA || path.join(ROOT, '.dialogue-data')));
+const designMarker=path.join(DATA_ROOT,'.dialogue-v2-local');
+if (localV2 && !fs.existsSync(designMarker)) {
+  if (['db.json','catalog.json','repos','workspaces'].some(name=>fs.existsSync(path.join(DATA_ROOT,name)))) throw Error('Choose a new local V2 profile. Existing projects require a separate migration.');
+  fs.writeFileSync(designMarker,'2\n',{flag:'wx',mode:0o600});
+} else if (!localV2 && fs.existsSync(designMarker)) throw Error('Open this profile in local V2 mode.');
 const workers = new Workers({ dataRoot: DATA_ROOT, appRoot: ROOT, config: workerConfig() });
 workers.mac?.claim();
 const identityContext = new AsyncLocalStorage();
@@ -132,6 +140,10 @@ const projects = new ProjectStore(DB_PATH);
 const catalog = new Catalog(path.join(DATA_ROOT, 'catalog.json'), projects);
 const guided = new GuidedImports({ catalog, projects, repoFor, requests, dataRoot: DATA_ROOT,
   reserve: (workspace, user) => accounts.claimEditor(workspace.id, { user }), validatePreview: validateBuildPreview });
+const design = localV2 && new (require('./server/local-design.js').LocalDesign)({data:DATA_ROOT,catalog,guided,repoFor,accounts,workers,requests,proxy,live,port:PORT});
+const handleDesign = design && require('./server/design-http.js').designHttp(design,{sendJson,readJson:readJsonBody,identity:()=>identityContext.getStore(),
+  headersFor:req=>PREVIEW_PORT?{...req.headers,host:'localhost:'+PREVIEW_PORT}:req.headers});
+if (design) requests.afterLocalEdit = (...args)=>design.afterRequest(...args);
 const handleCatalog = catalogHttp({ catalog, guided, projects, repoFor, preview: withPreview, identity: () => identityContext.getStore(), readJson: readJsonBody, sendJson });
 function agentAgentsForRequest() { return agentAuth.current(); }
 function trackConnection(identity, stream) {
@@ -143,7 +155,7 @@ function trackConnection(identity, stream) {
   timer.unref();
   stream.once('close', () => { clearInterval(timer); accountConnections.delete(entry); });
 }
-const handleAccounts = accountHttp({ accounts, readJson: readJsonBody, sendJson,
+const handleAccounts = accountHttp({ accounts, localDesign:localV2, readJson: readJsonBody, sendJson,
   onRevoke: async (userId, sessionHash, copies = []) => {
     for (const entry of accountConnections) if (entry.identity.user.id === userId && (!sessionHash || entry.identity.session.hash === sessionHash)) entry.stream.destroy();
     for (const [id, identity] of previewSessions) if (identity.user.id === userId && (!sessionHash || identity.session.hash === sessionHash)) { proxy.unregister(id); previewSessions.delete(id); }
@@ -224,7 +236,7 @@ async function ensureData() {
   activityWatch.on('error', (error) => console.error(error));
   await requests.load();
   await projects.load();
-  if (SEED_PATH) {
+  if (SEED_PATH && !localV2) {
     let entries = [];
     try {
       entries = JSON.parse(await fsp.readFile(SEED_PATH, 'utf8'));
@@ -235,6 +247,7 @@ async function ensureData() {
   }
   await catalog.load();
   await catalog.recover();
+  if (design) await design.recover();
 }
 
 async function findProject(slug) {
@@ -662,6 +675,14 @@ async function handleAgentApi(req, res, pathname) {
 
 async function handleApi(req, res, url) {
   const pathname = url.pathname;
+  if (design) {
+    if (pathname.startsWith('/api/design/')) return handleDesign(req,res,url);
+    if (pathname === '/api/agent' || pathname.startsWith('/api/agent/')) return handleAgentApi(req,res,pathname);
+    // The Figma capability requires its independently authenticated running
+    // request. All other V1 project, import, terminal and workspace APIs stay
+    // outside this local profile's surface.
+    if (!(req.method === 'GET' && /^\/api\/workspaces\/[^/]+\/[^/]+\/requests\/[0-9a-f-]{36}\/figma(?:\/export)?$/.test(pathname) && url.searchParams.has('access'))) return false;
+  }
   if (await handleCatalog(req, res, url)) return true;
   if (!['GET', 'HEAD'].includes(req.method)) {
     const match = req.method === 'DELETE'
@@ -1030,6 +1051,12 @@ async function requestHandler(req, res) {
       if (req.method === 'GET' && !url.pathname.startsWith('/api/')) { res.writeHead(302, { Location: `${accountsConfig.origin}${url.pathname}${url.search}` }); res.end(); return; }
       throw new AccountError(403, 'Use the configured Dialogue address.');
     }
+    if (url.pathname === '/js/local-experience.js' && req.method === 'GET') {
+      res.writeHead(200, {'Content-Type':'text/javascript','Cache-Control':'no-store'});
+      res.end(design ? "document.documentElement.dataset.localDesign='true';const sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='/css/design-v2.css';document.head.append(sheet);document.addEventListener('DOMContentLoaded',()=>document.head.append(sheet),{once:true});" : '');
+      return;
+    }
+    if (design && (/^\/api\/auth\/email\//.test(url.pathname) || /^\/api\/account\/editing/.test(url.pathname) || (req.method !== 'GET' && /^\/api\/account\/members/.test(url.pathname)))) throw new AccountError(404,'This workspace action is unavailable in local V2.');
     if (await handleAccounts(req, res, url)) return;
 
     // Agent Figma URLs are existing short-lived capabilities scoped to one
@@ -1052,7 +1079,8 @@ async function requestHandler(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed.');
     if ((url.pathname === '/' || url.pathname === '/index.html') && identity && url.searchParams.get('reauth') !== '1') { res.writeHead(302, { Location: '/projects.html' }); res.end(); return; }
     if (!/^\/(?:assets|css|js)\//.test(url.pathname) && !['/', '/index.html'].includes(url.pathname) && !identity) { res.writeHead(302, { Location: `/?next=${encodeURIComponent(url.pathname + url.search)}` }); res.end(); return; }
-    await serveAppFile(res, url.pathname);
+    const designPages = {'/projects.html':'/design-projects.html'};
+    await serveAppFile(res, (design && designPages[url.pathname]) || url.pathname);
   } catch (error) {
     const known = error instanceof HttpError || error instanceof FigmaError || error instanceof RequestError || error instanceof AccountError || error instanceof WorkerError || error instanceof CatalogError || error instanceof ProjectError;
     const status = known ? error.status : 500;
@@ -1089,6 +1117,7 @@ function rejectUpgrade(socket, req, code, reason) {
 }
 
 async function upgradeHandler(req, socket, head) {
+  if (design) { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); return; }
   const match = /^\/ws\/terminal\/([^/]+\/[^/]+)\/ws$/.exec(req.url || '');
   if (!match) {
     socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');

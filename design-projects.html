@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en" data-local-design="true">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Projects · Dialogue</title>
+    <link rel="stylesheet" href="/css/dialogue.css" />
+    <link rel="stylesheet" href="/css/design-v2.css" />
+  </head>
+  <body class="design-gallery">
+    <header class="design-titlebar"><button class="design-primary" id="create">Create</button></header>
+    <nav class="design-nav" aria-label="Main navigation"></nav>
+    <main class="design-surface" aria-label="Projects">
+      <div id="tiles"></div>
+      <div class="design-empty" hidden>
+        <img src="/assets/empty-states/projects.png" alt="" />
+        <p>Click Create to start a new Dialogue project</p>
+      </div>
+      <p class="design-status" role="status"></p>
+    </main>
+    <dialog id="create-project" class="design-dialog">
+      <form>
+        <h1>Create a project</h1>
+        <label>Name<input name="name" required maxlength="160" placeholder="Give the project a name" /></label
+        ><label
+          >Prompt<textarea
+            name="prompt"
+            rows="4"
+            maxlength="16000"
+            placeholder="What would you like to make?"
+          ></textarea>
+        </label>
+        <p role="alert"></p>
+        <footer>
+          <button type="button" data-close>Cancel</button
+          ><button class="design-primary">Create project</button>
+        </footer>
+      </form>
+    </dialog>
+    <script type="module" src="/js/design-gallery.mjs"></script>
+  </body>
+</html>

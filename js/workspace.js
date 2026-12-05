@@ -1,4 +1,5 @@
 (() => {
+  if (document.documentElement.dataset.localDesign) { import('./design-editor.mjs'); return; }
   const body = document.querySelector('[data-workspace-body]');
   const frame = document.querySelector('[data-prototype-frame]');
   const frameShell = document.querySelector('[data-prototype-frame-shell]');

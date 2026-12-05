@@ -12,6 +12,8 @@ const net = require('node:net');
 const path = require('node:path');
 const { openProjectFile, readOpenedFile, inside } = require('./project-files.js');
 
+const { openAsset } = require('./browser-output.js');
+
 const LOCAL_SUFFIX = '.preview.localhost';
 
 function escapeHtml(text) {
@@ -89,6 +91,26 @@ function proxyRequest(req, res, target, origin) {
   });
   res.on('close', () => upstream.destroy());
   req.pipe(upstream);
+}
+
+// V2 owner-only managed pages use a private Unix socket. A browser can request
+// only canonical declared routes. Never pass its credentials, query, arbitrary
+// methods, upgrade channels, or upstream response cookies to either side.
+function serveManaged(req, res, target) {
+  let url;
+  try { url = new URL(req.url, 'http://preview.localhost'); } catch {}
+  if (!url || !['GET','HEAD'].includes(req.method) || url.origin !== 'http://preview.localhost' ||
+      !target.browserRoutes.has(url.pathname)) {
+    return sendHtml(res, 404, statusPage({title:'Not found', message:'This resource is outside the browser output.'}));
+  }
+  const upstream = http.get({socketPath:target.socketPath, path:url.pathname, headers:{host:'localhost'}}, reply => {
+    res.writeHead(reply.statusCode, {'content-type':reply.headers['content-type'] || 'application/octet-stream',
+      'cache-control':'no-store', 'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer'});
+    if (req.method === 'HEAD') { reply.resume(); res.end(); } else reply.pipe(res);
+    reply.on('error', () => res.destroy());
+  });
+  upstream.on('error', () => { if (!res.headersSent) sendHtml(res, 502, statusPage({title:'Preview unavailable', message:'The preview worker stopped.'})); else res.destroy(); });
+  res.on('close', () => upstream.destroy());
 }
 
 // Raw TCP splice for WebSocket upgrades (HMR). The rewritten request head is
@@ -179,13 +201,23 @@ async function resolveStatic(root, urlPath, boundary) {
   } catch { return null; }
 }
 
-async function serveStatic(req, res, root, boundary) {
+async function serveStatic(req, res, target) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { allow: 'GET, HEAD', 'cache-control': 'no-store' });
     return res.end();
   }
   const url = new URL(req.url, 'http://preview.localhost');
-  const found = await resolveStatic(root, url.pathname, boundary);
+  let found;
+  if (target.published) {
+    let name;
+    try { name = decodeURIComponent(url.pathname.slice(1)); } catch { name = null; }
+    if (name !== null) {
+      if (!name || name.endsWith('/')) name += 'index.html';
+      found = await openAsset(target, name).catch(() => null);
+    }
+  } else {
+    found = await resolveStatic(target.root, url.pathname, target.boundary);
+  }
   if (!found) return sendHtml(res, 404, statusPage({ title: 'Not found', message: 'No such file in this preview.' }));
   let streamed = false;
   try {
@@ -294,11 +326,14 @@ class PreviewProxy {
     }
     const target = entry.resolve() || { kind: 'pending', title: 'Preview not ready', message: 'Waiting for the workspace…' };
     switch (target.kind) {
+      case 'managed':
+        serveManaged(req, res, target);
+        break;
       case 'server':
         proxyRequest(req, res, target, this.originFor(req));
         break;
       case 'static':
-        serveStatic(req, res, target.root, target.boundary).catch(() => {
+        serveStatic(req, res, target).catch(() => {
           if (!res.headersSent) sendHtml(res, 500, statusPage({ title: 'Preview error', message: 'The file could not be read.' }));
           else res.destroy();
         });
