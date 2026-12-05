@@ -4,6 +4,8 @@
 
 **Proposed foundation.** Present one existing Build as one V2 project. Keep its private Git storage, working copy and conversation keys. This gives Matt and Saori a flat Projects screen early, with no bulk move of their work. Architecture approved Stage 1. The Stage 2 scope below awaits review. Earlier dated sections describe V1 and remain relevant to its hosted pilot.
 
+**Stage 2 update.** Matt and Architecture approved the foundations and the local design milestone. The native WebKit experiment reached the preview-isolation review gate. [Stage 2A results and decisions](MACOS-WEBKIT-GATE.md)
+
 ### Baseline and references
 
 The clean local `codex/mac-usability` tip is `8d7092975eac04649ff6ca1e5838b9a907cf9e76`, descended from trusted-worker acceptance `cea2ced8`. Matt and Architecture confirmed the usability SHA on 5 December. The November handback recorded automated acceptance and left Matt’s Finder check open. I found no separate record of that manual sign-off. GitHub did not have either local Mac branch. The six live Dialogue checkouts included uncommitted work in self-host, Settings and accounts/integration, including application changes and infrastructure notes. Stage 1 branched directly from the clean Mac tip into `codex/v2-foundations`. The other checkouts keep their changes.

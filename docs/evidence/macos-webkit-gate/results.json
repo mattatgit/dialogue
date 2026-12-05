@@ -1,0 +1,268 @@
+{
+  "webkit": [
+    {
+      "check": {
+        "fonts": "loaded",
+        "tiles": "Projects\nImport project\nCreate project\nSS\nstatic study\n1 build\n\nMS\nmanaged study\n1 build",
+        "title": "Dialogue \u2014 Projects"
+      },
+      "name": "projects",
+      "navigation": "loaded"
+    },
+    {
+      "check": {
+        "bridge": "undefined",
+        "button": "Selected",
+        "focused": "INPUT",
+        "title": "Dialogue gate static"
+      },
+      "name": "static",
+      "navigation": "loaded"
+    },
+    {
+      "check": {
+        "bridge": "undefined",
+        "button": "Selected",
+        "focused": "INPUT",
+        "title": "Dialogue gate managed"
+      },
+      "name": "managed",
+      "navigation": "loaded"
+    },
+    {
+      "annotations": {
+        "area": {
+          "areaWidth": 49.99999999999999,
+          "arrowDelta": 0,
+          "enabled": true,
+          "focused": "annotation-comment",
+          "frameWidth": 340.27703857421875,
+          "label": "Area",
+          "open": true,
+          "typed": true
+        },
+        "arrow": {
+          "areaWidth": 49.99999999999999,
+          "arrowDelta": 50,
+          "enabled": true,
+          "focused": "annotation-comment",
+          "frameWidth": 340.27703857421875,
+          "label": "Arrow",
+          "open": true,
+          "presentation": {
+            "canvasLeft": 8,
+            "mode": "comment",
+            "modePressed": "comment",
+            "railDisplay": "flex",
+            "railHidden": false,
+            "railWidth": 312,
+            "tool": "arrow"
+          },
+          "settledPresentation": {
+            "canvasLeft": 344,
+            "mode": "comment",
+            "modePressed": "comment",
+            "railDisplay": "flex",
+            "railHidden": false,
+            "railWidth": 312,
+            "tool": "arrow"
+          },
+          "typed": true,
+          "visibility": {
+            "focused": false,
+            "page": "hidden",
+            "transitions": [
+              {
+                "state": "running",
+                "time": 0
+              }
+            ]
+          },
+          "windowVisibleToUser": false
+        },
+        "selection": {
+          "areaWidth": 248.31027139199747,
+          "arrowDelta": 0,
+          "enabled": true,
+          "focused": "annotation-comment",
+          "frameWidth": 340.27703857421875,
+          "label": "Selection",
+          "open": true,
+          "typed": true
+        }
+      },
+      "check": {
+        "editor": true,
+        "mode": "comment",
+        "title": "Dialogue \u2014 static study \u00b7 main",
+        "tools": [
+          "",
+          "Select",
+          "Area",
+          "Arrow"
+        ]
+      },
+      "frameBoundary": {
+        "documentUnavailable": true,
+        "separateOrigin": true
+      },
+      "name": "static-editor",
+      "navigation": "loaded",
+      "reload": {
+        "diskChange": true,
+        "shortcut": true
+      },
+      "smallCanvas": {
+        "areaWidth": 50.00000000000006,
+        "arrowDelta": 50,
+        "enabled": true,
+        "focused": "annotation-comment",
+        "frameWidth": 211.1357421875,
+        "label": "Area",
+        "open": true,
+        "typed": true
+      }
+    },
+    {
+      "annotations": {
+        "area": {
+          "areaWidth": 49.99999999999999,
+          "arrowDelta": 0,
+          "enabled": true,
+          "focused": "annotation-comment",
+          "frameWidth": 340.27703857421875,
+          "label": "Area",
+          "open": true,
+          "typed": true
+        },
+        "arrow": {
+          "areaWidth": 49.99999999999999,
+          "arrowDelta": 50,
+          "enabled": true,
+          "focused": "annotation-comment",
+          "frameWidth": 340.27703857421875,
+          "label": "Arrow",
+          "open": true,
+          "typed": true
+        },
+        "selection": {
+          "enabled": false
+        }
+      },
+      "check": {
+        "editor": true,
+        "mode": "comment",
+        "title": "Dialogue \u2014 managed study \u00b7 main",
+        "tools": [
+          "",
+          "Select",
+          "Area",
+          "Arrow"
+        ]
+      },
+      "frameBoundary": {
+        "documentUnavailable": true,
+        "separateOrigin": true
+      },
+      "name": "managed-editor",
+      "navigation": "loaded",
+      "reload": {
+        "diskChange": true,
+        "shortcut": true
+      },
+      "smallCanvas": {
+        "areaWidth": 50.00000000000006,
+        "arrowDelta": 50,
+        "enabled": true,
+        "focused": "annotation-comment",
+        "frameWidth": 211.1357421875,
+        "label": "Area",
+        "open": true,
+        "typed": true
+      }
+    }
+  ],
+  "chromium": [
+    {
+      "name": "static",
+      "result": {
+        "title": "Dialogue gate static",
+        "button": "Selected",
+        "focused": "INPUT",
+        "bridge": "undefined"
+      }
+    },
+    {
+      "name": "managed",
+      "result": {
+        "title": "Dialogue gate managed",
+        "button": "Selected",
+        "focused": "INPUT",
+        "bridge": "undefined"
+      }
+    }
+  ],
+  "chromiumEditor": {
+    "mode": "comment",
+    "railHidden": false,
+    "railDisplay": "flex",
+    "railWidth": 312,
+    "canvasLeft": 344,
+    "tool": "arrow",
+    "modePressed": "comment"
+  },
+  "oauth": {
+    "externalBrowser": true,
+    "loopbackCallback": true,
+    "nativeOMP": true,
+    "tokenExchange": "fixture",
+    "pasteRequired": false,
+    "liveInference": false
+  },
+  "lifecycle": [
+    {
+      "action": "quit",
+      "elapsedMs": 826,
+      "appListenerReleased": true,
+      "previewListenerReleased": true,
+      "remainingWorkerRegistrations": 0
+    },
+    {
+      "action": "abrupt-exit",
+      "elapsedMs": 49,
+      "appListenerReleased": true,
+      "previewListenerReleased": true,
+      "remainingWorkerRegistrations": 0
+    },
+    {
+      "action": "quit",
+      "elapsedMs": 74,
+      "appListenerReleased": true,
+      "previewListenerReleased": true,
+      "remainingWorkerRegistrations": 0
+    }
+  ],
+  "defaultHandler": {
+    "application": "Bumpr",
+    "openAccepted": true,
+    "approvalPageVisited": false,
+    "tokenExchanged": false,
+    "events": [
+      "method",
+      "open_url",
+      "progress"
+    ]
+  },
+  "regression": {
+    "tests": 209,
+    "passed": 209,
+    "skipped": 0,
+    "failed": 0,
+    "nativeLaunchd": true
+  },
+  "platform": {
+    "architecture": "arm64",
+    "macOS": "26.5",
+    "omp": "19.2.1"
+  }
+}
