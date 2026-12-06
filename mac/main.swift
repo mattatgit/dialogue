@@ -2,6 +2,15 @@ import AppKit
 import WebKit
 import UniformTypeIdentifiers
 
+// This strip occupies only the empty middle of the web header. All content controls stay in WebKit.
+@MainActor
+private final class HeaderDragArea: NSView {
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { window?.performZoom(nil) }
+        else { window?.performDrag(with:event) }
+    }
+}
+
 @MainActor
 final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     private var window: NSWindow!
@@ -38,14 +47,41 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         view.navigationDelegate = self
         view.uiDelegate = self
         window = NSWindow(contentRect:NSRect(x:0,y:0,width:1280,height:840),
-                          styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
+                          styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
         window.title = "Dialogue"
-        window.setFrameAutosaveName("Dialogue Main")
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.backgroundColor = NSColor(srgbRed:0.973,green:0.973,blue:0.973,alpha:1)
+        window.collectionBehavior.insert(.fullScreenPrimary)
         window.minSize = NSSize(width:780,height:540)
         window.isReleasedWhenClosed = false
-        window.contentView = view
+        let content = NSView()
+        window.contentView = content
+        view.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(view)
+        let dragArea = HeaderDragArea()
+        dragArea.setAccessibilityElement(false)
+        dragArea.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(dragArea)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo:content.leadingAnchor), view.trailingAnchor.constraint(equalTo:content.trailingAnchor),
+            view.topAnchor.constraint(equalTo:content.topAnchor), view.bottomAnchor.constraint(equalTo:content.bottomAnchor),
+            dragArea.leadingAnchor.constraint(equalTo:content.leadingAnchor,constant:104),
+            dragArea.trailingAnchor.constraint(equalTo:content.trailingAnchor,constant:-192),
+            dragArea.topAnchor.constraint(equalTo:content.topAnchor), dragArea.heightAnchor.constraint(equalToConstant:56)
+        ])
         window.delegate = self
-        window.center()
+        if !window.setFrameUsingName("Dialogue Main") { window.center() }
+        window.setFrameAutosaveName("Dialogue Main")
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+            var rect = window.frame
+            rect.size.width = min(rect.width,visible.width)
+            rect.size.height = min(rect.height,visible.height)
+            rect.origin.x = max(visible.minX,min(rect.minX,visible.maxX-rect.width))
+            rect.origin.y = max(visible.minY,min(rect.minY,visible.maxY-rect.height))
+            window.setFrame(rect,display:false)
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
         do {

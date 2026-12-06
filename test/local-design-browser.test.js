@@ -127,8 +127,16 @@ test(
         clickCount: 1
       });
     await wait(() => visible('[data-annotation-form]'), 'attached Area comment');
+    assert.ok(await evaluate("document.querySelector('[data-annotation-form] .composer-send').disabled"));
     await set('#annotation-comment', 'Use blue');
-    await click('[data-annotation-form] button[type=submit]');
+    const sendPoint=await evaluate("(()=>{const button=document.querySelector('[data-annotation-form] .composer-send');const r=button.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
+    await c.call('Input.dispatchMouseEvent',{type:'mouseMoved',...sendPoint});
+    await wait(() => evaluate("getComputedStyle(document.querySelector('[data-annotation-form] .composer-send')).backgroundColor==='rgb(217, 217, 217)'"),'send hover');
+    await evaluate("document.querySelector('[data-annotation-form] .composer-send').focus()");
+    assert.ok(await evaluate("document.activeElement.matches('[data-annotation-form] .composer-send')"));
+    await evaluate("document.querySelector('#annotation-comment').focus()");
+    for (const type of ['keyDown','keyUp'])
+      await c.call('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
     await wait(async () => (await get()).latest !== first, 'saved visual edit');
     await wait(() => evaluate('document.body.innerText.includes("Use blue")'), 'visual comment in chat');
     await wait(
@@ -186,8 +194,10 @@ test(
         ),
       'running worker'
     );
+    await evaluate("window.currentWorkingAvatar = document.querySelector('.is-working .message-dialogue-avatar'); true");
     for (const phase of ['Reading project files','Editing project files'])
       await wait(() => evaluate('document.querySelector(".conversation-messages").innerText.includes('+JSON.stringify(phase)+')'),phase);
+    assert.equal(await evaluate("!!window.currentWorkingAvatar && window.currentWorkingAvatar === document.querySelector('.is-working .message-dialogue-avatar')"), true);
     await click('[data-stop-request]');
     await wait(() => visible('.design-retry'), 'cancelled request');
     await click('.design-retry');
@@ -228,5 +238,8 @@ test(
     await wait(() => visible('.design-settings .design-nav'), 'V2 Settings');
     await shot('settings');
     assert.equal(await visible('#account-email'), false);
+    await c.call('Emulation.setDeviceMetricsOverride',{width:900,height:560,deviceScaleFactor:1,mobile:false});
+    await c.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:500,y:300,deltaX:0,deltaY:4000});
+    await wait(() => evaluate("(()=>{const r=document.querySelector('[name=gridOpacity]').getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight})()"), 'wheel reaches Grid opacity at laptop size');
   }
 );

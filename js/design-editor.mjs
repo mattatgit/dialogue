@@ -38,8 +38,12 @@ const historyPane = node('section', {className:'design-history', ariaLabel:'Proj
 rail.prepend(node('header', { className: 'design-chat-head' }, title, historyTitle, history, back),historyPane);
 const info = node('div', { className: 'design-editor-notice', role: 'status' });
 rail.insertBefore(info, rail.querySelector('.conversation-messages'));
-const sendIcon = $('[data-comment-form] .composer-send img');
-sendIcon.src = '/assets/design-v2/send.svg';
+for (const icon of document.querySelectorAll('.composer-enter-icon')) {
+  icon.replaceChildren(
+    node('img', {className:'enter-icon-default', src:'/assets/design-v2/send.svg', alt:''}),
+    node('img', {className:'enter-icon-active', src:'/assets/design-v2/send-enabled.svg', alt:''})
+  );
+}
 const switcher = $('.review-mode-switch');
 switcher.querySelector('[data-mode-button=comment]').lastChild.textContent = 'Build';
 const zoom = node('select', { ariaLabel: 'Preview zoom' });
@@ -56,12 +60,13 @@ canvas.prepend(
     node('div', { className: 'design-canvas-controls' }, $('[data-reload]'), $('[data-grid-toggle]'), zoom)
   )
 );
+const shareLabel = node('span', {textContent:'Share'});
+const shareChevron = node('img', {src:'/assets/design-v2/share-chevron.svg', alt:''});
 const share = node('button', {
   type: 'button',
   className: 'design-primary',
   ariaLabel: 'Project actions',
-  textContent: 'Share ﹀'
-});
+},shareLabel,shareChevron);
 share.setAttribute('aria-haspopup', 'menu');
 $('.review-header').append(share);
 function initMode() {
@@ -69,7 +74,8 @@ function initMode() {
   $('[data-comment-form]').hidden = !editable;
   switcher.hidden = !project.owner || !project.trusted || inHistory || !!inspecting;
   history.hidden = !project.owner || inHistory;
-  share.textContent = project.owner ? 'Share ﹀' : 'Duplicate';
+  shareLabel.textContent = project.owner ? 'Share' : 'Duplicate';
+  shareChevron.hidden = !project.owner;
   share.disabled = !project.owner && !project.canDuplicate;
   share.onclick = () =>
     project.owner
@@ -116,7 +122,7 @@ async function preview(force = false) {
   if (sequence !== previewSequence) return;
   if (result.url) {
     frame.dataset.managed = String(!!result.managed);
-    state.hidden = true;
+    if (!host.hasAttribute('data-awaiting-layout')) state.hidden = true;
     host.hidden = false;
     if (shown !== result.url || force) {
       shown = result.url;

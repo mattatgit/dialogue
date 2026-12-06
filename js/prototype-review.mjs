@@ -25,6 +25,7 @@ let toastTimer, hoverPending = false, annotationFigmaUrl = null;
 let viewedSnapshot = null, attachedFiles = [], submitting = false, addingFiles = false, followsLatest = true, toolChosen = false;
 const messageScroll = $('.conversation-messages');
 let channel = '', bridgeReady = false, probeId = 0, selectedProbe = 0;
+let layoutFallbackTimer;
 let refreshTimer = null, activitySequence = 0, draftSelected = false, savingVersion = false, saveError = '';
 let saveConfirmed = false, saveConfirmationTimer = null;
 const completionTransitions = new Set();
@@ -176,7 +177,7 @@ function updateComposerState() {
   feedback.disabled = submitting || !!viewedSnapshot || !active?.terminal;
   feedback.placeholder = viewedSnapshot ? 'Return to the current build to continue' : !active?.terminal ? 'This working copy is read-only' : 'Ask a question or request a change';
   $('[data-stop-request]').hidden = !busy || !active?.terminal;
-  send.hidden = busy || !feedback.value.trim();
+  send.hidden = busy || (!localDesign && !feedback.value.trim());
   if (send.disabled) resetSendState();
   annotationComposer.dataset.state = annotationFeedback.value ? 'typing' : document.activeElement === annotationFeedback ? 'focused' : 'default';
   annotationFeedback.disabled = submitting || busy || !!viewedSnapshot || !active?.terminal;
@@ -219,7 +220,7 @@ function setTool(next) {
   if (!mayNavigate()) return;
   if (tool !== next) clearAnchor();
   tool = next; hit.dataset.tool = next;
-  $$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === tool));
+  $$('button[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === tool));
 }
 function sendBridge(detail) {
   if (!channel || !frame.src.startsWith('http')) return;
@@ -440,29 +441,64 @@ addEventListener('dialogue:change', event => {
 });
 addEventListener('dialogue:channel', event => {
   channel = event.detail;
-  if (localDesign) { origin = { x: 0, y: 0 }; rootRadius = {}; updateGeometry(); }
+  if (localDesign) {
+    clearTimeout(layoutFallbackTimer);
+    loadState.hidden = true;
+    // Keep the outgoing document from painting at the incoming document's unmeasured size.
+    host.dataset.awaitingLayout = '';
+    origin = { x: 0, y: 0 };
+    rootRadius = {};
+    updateGeometry();
+  }
   bridgeReady = false;
-  $('[data-tool="selection"]').disabled = true;
+  $('button[data-tool="selection"]').disabled = true;
   if (tool === 'selection') setTool('area');
 });
 frame.addEventListener('load', () => {
   updateGeometry();
-  if (frame.src.startsWith('http')) sendBridge({ type: 'measure' });
+  if (!frame.src.startsWith('http')) return;
+  sendBridge({ type: 'measure' });
+  if (!localDesign || !host.hasAttribute('data-awaiting-layout')) return;
+  if (frame.dataset.managed === 'true') {
+    host.removeAttribute('data-awaiting-layout');
+    return;
+  }
+  // A static page that disallows the review script can still be opened at its full viewport.
+  const loadedChannel = channel;
+  clearTimeout(layoutFallbackTimer);
+  layoutFallbackTimer = setTimeout(() => {
+    if (channel !== loadedChannel || !frame.hasAttribute('src') || host.hidden || !host.hasAttribute('data-awaiting-layout')) return;
+    const show = document.createElement('button');
+    show.type = 'button';
+    show.textContent = 'Show full page';
+    show.onclick = () => {
+      if (channel !== loadedChannel) return;
+      host.removeAttribute('data-awaiting-layout');
+      loadState.hidden = true;
+    };
+    loadState.replaceChildren('This preview hasn’t reported its size. ', show);
+    loadState.hidden = false;
+  }, 1500);
 });
 addEventListener('message', event => {
   const m = event.data;
   if (event.source !== frame.contentWindow || !frame.src.startsWith('http')
     || event.origin !== new URL(frame.src).origin || m?.scope !== 'dialogue-review' || m.channel !== channel) return;
   if (frame.dataset.managed === 'true') return;
-  if (m.type === 'layout' && validRect(m.origin)) {
+  if (m.type === 'layout' && validRect(m.origin) && m.origin.width > 0 && m.origin.height > 0) {
     bridgeReady = true;
-    $('[data-tool="selection"]').disabled = !!viewedSnapshot || !active?.terminal;
+    $('button[data-tool="selection"]').disabled = !!viewedSnapshot || !active?.terminal;
     if (!toolChosen && !viewedSnapshot && active?.terminal) setTool('selection');
     viewScroll = { x: clamp(m.scroll?.x, 0, 100000), y: clamp(m.scroll?.y, 0, 100000) };
     origin = { x: clamp(m.origin.x, -viewport.width, viewport.width), y: clamp(m.origin.y, -viewport.height, viewport.height),
       width: clamp(m.origin.width, 0, viewport.width * 4), height: clamp(m.origin.height, 0, viewport.height * 4) };
     rootRadius = m.radius && typeof m.radius === 'object' ? m.radius : {};
     updateGeometry();
+    if (localDesign) {
+      clearTimeout(layoutFallbackTimer);
+      host.removeAttribute('data-awaiting-layout');
+      loadState.hidden = true;
+    }
   } else if (m.type === 'selection' && mode === 'comment' && tool === 'selection' && !anchor) {
     const selection = safeSelection(m.selection);
     if (!selection) return;

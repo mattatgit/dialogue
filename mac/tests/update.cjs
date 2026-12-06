@@ -7,7 +7,8 @@ const assert=require('node:assert/strict');
 const {execFile}=require('node:child_process');
 const exec=require('node:util').promisify(execFile);
 const {once}=require('node:events');
-const [dir,profile,older,newer,keyDir,signer,targetBuild='20001'] = process.argv.slice(2);
+const [dir,profile,older,newer,keyDir,signer,targetBuild='20001',fromVersion='2.0.0',toVersion='2.0.1'] = process.argv.slice(2);
+const archive='Dialogue-'+toVersion+'.dmg';
 const origin='http://127.0.0.1:46333/';
 const installed=path.join(dir,'Applications','Dialogue.app');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -42,13 +43,13 @@ async function main() {
   await fs.mkdir(dir,{recursive:false,mode:0o700});
   await fs.mkdir(path.dirname(installed));
   await stage(older,installed);
-  await exec(process.execPath,[path.resolve(__dirname,'../review-feed.cjs'),'publish',keyDir,signer,newer,feed,'2.0.1',targetBuild,origin+'appcast.xml']);
+  await exec(process.execPath,[path.resolve(__dirname,'../review-feed.cjs'),'publish',keyDir,signer,newer,feed,toVersion,targetBuild,origin+'appcast.xml']);
   const xml=await fs.readFile(path.join(feed,'appcast.xml'),'utf8');
   const signature=xml.match(/sparkle:edSignature="([^"]+)"/)[1];
   await assert.rejects(exec(signer,['--ed-key-file',path.join(keyDir,'ed25519.seed'),'--verify',older,signature]));
   await fs.rm(path.join(profile,'native-status.json'),{force:true});
   const server=http.createServer(async(req,res)=>{
-    const filename=req.url==='/appcast.xml'?'appcast.xml':req.url==='/Dialogue-2.0.1.dmg'?'Dialogue-2.0.1.dmg':null;
+    const filename=req.url==='/appcast.xml'?'appcast.xml':req.url==='/'+archive?archive:null;
     if(!filename){res.writeHead(404).end();return;}
     const file=path.join(feed,filename);
     events.push(filename);
@@ -57,26 +58,26 @@ async function main() {
   });
   try{
     server.listen(46333,'127.0.0.1');await once(server,'listening');
-    await command('open','2.0.0');await exec('/usr/bin/open',['-n',installed]);
-    const first=await checkStatus(s=>s.version==='2.0.0' && s.project.includes('Pocket dock') && s.chip==='V2.0.0');
-    await command('editor','2.0.0');
+    await command('open',fromVersion);await exec('/usr/bin/open',['-n',installed]);
+    const first=await checkStatus(s=>s.version===fromVersion && s.project.includes('Pocket dock') && s.chip==='V'+fromVersion);
+    await command('editor',fromVersion);
     await checkStatus(s=>s.path==='/workspace.html'&&s.managed==='1');
-    await command('update','2.0.0');
-    const transfer=await checkStatus(s=>s.version==='2.0.0'&&s.phase==='installing'&&s.phases.includes('downloading'));
-    const next=await checkStatus(s=>s.version==='2.0.1'&&s.phase==='complete'&&s.chip==='V2.0.1'&&s.project.includes('Pocket dock'),240000);
+    await command('update',fromVersion);
+    const transfer=await checkStatus(s=>s.version===fromVersion&&s.phase==='installing'&&s.phases.includes('downloading'));
+    const next=await checkStatus(s=>s.version===toVersion&&s.phase==='complete'&&s.chip==='V'+toVersion&&s.project.includes('Pocket dock'),240000);
     assert.notEqual(first.process,next.process);
-    assert.ok(events.includes('appcast.xml') && events.includes('Dialogue-2.0.1.dmg'));
-    await quit('2.0.1',next.process);
+    assert.ok(events.includes('appcast.xml') && events.includes(archive));
+    await quit(toVersion,next.process);
     await exec('/usr/bin/codesign',['--verify','--deep','--strict',installed]);
     await exec(process.execPath,[path.resolve(__dirname,'workflow.cjs'),installed,profile,'verify']);
     // Preserve the updated app alongside the rollback candidate until the restored app passes.
     const backup=path.join(dir,'verified-update.app');
     await fs.rename(installed,backup);
     await stage(older,installed);
-    await command('open','2.0.0');await fs.unlink(path.join(profile,'native-status.json'));
+    await command('open',fromVersion);await fs.unlink(path.join(profile,'native-status.json'));
     await exec('/usr/bin/open',['-n',installed]);
-    const restored=await checkStatus(s=>s.version==='2.0.0'&&s.chip==='V2.0.0'&&s.project.includes('Pocket dock'));
-    await quit('2.0.0',restored.process);
+    const restored=await checkStatus(s=>s.version===fromVersion&&s.chip==='V'+fromVersion&&s.project.includes('Pocket dock'));
+    await quit(fromVersion,restored.process);
     await exec('/usr/bin/codesign',['--verify','--deep','--strict',installed]);
     await exec(process.execPath,[path.resolve(__dirname,'workflow.cjs'),installed,profile,'verify']);
     const result={initial:first.version,installed:next.version,confirmed:next.detail,rollback:restored.version,project:'Pocket dock',managedWebKitInteraction:true,phases:transfer.phases,requests:[...new Set(events)],provider:'bundled OMP with local fixture'};

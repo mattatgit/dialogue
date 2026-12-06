@@ -265,14 +265,20 @@ class LocalDesign {
     };
   }
   async conversation(b) {
-    return (await this.requests.conversationRecords(b.workspaceId)).map((r) => ({
+    const records = await this.requests.conversationRecords(b.workspaceId);
+    const authors = new Map();
+    for (const { actor } of records) {
+      if (actor?.id && !authors.has(actor.id))
+        authors.set(actor.id, this.accounts.conversationMember(actor.id, b.team));
+    }
+    return records.map((r) => ({
       id: r.id,
       feedback: r.displayFeedback || r.feedback,
       reply: r.reply,
       status: r.finishedAt ? r.status : 'running',
       anchor: r.anchor,
       figmaUrl: r.figmaUrl,
-      actor: r.actor,
+      actor: authors.get(r.actor?.id) || (r.actor && { id: r.actor.id, name: r.actor.name }),
       createdAt: r.createdAt,
       finishedAt: r.finishedAt,
       workingDetail: !r.finishedAt && r.status === 'completed' ? 'Checking the preview…' : r.workingDetail,

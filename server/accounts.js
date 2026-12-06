@@ -84,6 +84,12 @@ class Accounts {
   }
   user(id) { return this.db.prepare('SELECT id,email,name,verified FROM users WHERE id=?').get(id); }
   avatarUrl(id) { const row=this.db.prepare('SELECT hash FROM avatars WHERE user_id=?').get(id); return row ? `/api/account/avatars/${id}.png?v=${row.hash}` : null; }
+  // Messages keep their original author id. Resolve the current photo only inside the project workspace.
+  conversationMember(id, workspaceId) {
+    const member = this.member(id);
+    if (!member || member.workspace_id !== workspaceId) return null;
+    return { id: member.id, name: member.name, avatarUrl: this.avatarUrl(member.id) };
+  }
   publicUser(user) { return user && { ...user, avatarUrl:this.avatarUrl(user.id) }; }
   member(id) {
     return this.db.prepare('SELECT u.id,u.email,u.name,u.verified,m.role,m.workspace_id,w.name AS workspace_name,m.expires_at AS invitation_expires FROM users u JOIN members m ON m.user_id=u.id JOIN workspaces w ON w.id=m.workspace_id WHERE u.id=?').get(id);

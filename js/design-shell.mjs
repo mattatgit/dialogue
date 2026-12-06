@@ -38,7 +38,7 @@ export async function nav(box, current, compact = false) {
     a.title = url ? label : 'Design systems are unavailable in local V2.';
     a.setAttribute('aria-label', label);
     if (key === current) a.setAttribute('aria-current', 'page');
-    a.append(node('img', { src: '/assets/' + icon, alt: '' }));
+    a.append(node('span', {className:'design-nav-icon'}, node('img', { src: '/assets/' + icon, alt: '' })));
     if (!compact) a.append(node('span', { textContent: label }));
     box.append(a);
   }

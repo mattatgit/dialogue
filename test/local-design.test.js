@@ -33,6 +33,17 @@ test(
     assert.equal(project.history[0]?.state, 'verified', JSON.stringify(project.history));
     assert.equal(project.type, 'Prototype');
     const one = project.latest;
+    const { PNG } = require('./helpers/settings-fixture.js');
+    const authorMessages = async (account = s.owner) => (await s.call(base + '/conversation', undefined, account)).requests.map(r => r.actor);
+    const avatarResponse = await fetch(s.origin + '/api/account/avatar', {
+      method:'PUT', headers:s.owner.headers, body: JSON.stringify({png:PNG})
+    });
+    assert.equal(avatarResponse.status, 200);
+    const { avatarUrl } = await avatarResponse.json();
+    const author = first.actor;
+    assert.deepEqual(await authorMessages(s.viewer), [{...author, avatarUrl}]);
+    assert.equal((await fetch(s.origin + avatarUrl)).status, 401);
+    assert.equal((await fetch(s.origin + avatarUrl, { headers:s.viewer.headers })).status, 200);
     await edit(base, {
       feedback: 'Use blue',
       anchor: { type: 'area', rect: { x: 10, y: 20, width: 40, height: 30 } }
@@ -75,6 +86,10 @@ test(
     assert.equal(project.history.length, 4);
     assert.equal(project.latest, restored.checkpoint.id);
     assert.equal((await s.call(base + '/conversation')).requests.length, 3);
+    assert.ok((await authorMessages(s.viewer)).every(a => a.id === author.id && a.avatarUrl === avatarUrl));
+    assert.equal((await fetch(s.origin + '/api/account/avatar', { method:'DELETE', headers:s.owner.headers })).status, 200);
+    assert.ok((await authorMessages(s.viewer)).every(a => a.name === author.name && a.avatarUrl === null));
+    assert.equal((await fetch(s.origin + avatarUrl, {headers:s.viewer.headers})).status, 404);
     for (const user of [s.viewer, s.owner]) {
       const result = await s.call(base + '/duplicate', {}, user);
       assert.equal(result.status, 201, JSON.stringify(result));
@@ -129,3 +144,26 @@ test(
     assert.equal(live.managed, true, JSON.stringify(live));
   }
 );
+
+test('chat photos follow stable member IDs, workspace membership and removal', async (t) => {
+  const { Accounts, accountConfig } = require('../server/accounts.js');
+  const { LocalDesign } = require('../server/local-design.js');
+  const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'message-authors-'));
+  const accounts = new Accounts({ dataRoot:root, config:accountConfig({DIALOGUE_MODE:'test'}) });
+  t.after(async () => { accounts.close(); await fs.rm(root,{recursive:true,force:true}); });
+  const a = accounts.ownerId, b = accounts.invite('other@example.test','Same name').id;
+  accounts.db.prepare('UPDATE users SET name=?').run('Same name');
+  const records = [{id:a,name:'Original author'}, {id:b,name:'Other author'}, {name:'Same name'}, undefined]
+    .map(actor => ({actor}));
+  const design = new LocalDesign({accounts,requests:{conversationRecords:async()=>records}});
+  const authors = async (team='shared') => (await design.conversation({team})).map(r=>r.actor);
+  const setPhoto=accounts.db.prepare('INSERT OR REPLACE INTO avatars VALUES (?,?,?)');
+  setPhoto.run(a,Buffer.from('first'),'first');
+  setPhoto.run(b,Buffer.from('second'),'second');
+  assert.deepEqual((await authors()).map(u=>u?.avatarUrl),[accounts.avatarUrl(a),accounts.avatarUrl(b),undefined,undefined]);
+  setPhoto.run(a,Buffer.from('changed'),'changed');
+  assert.match((await authors())[0].avatarUrl,/changed$/);
+  assert.ok((await authors('another-workspace')).every(u=>!u?.avatarUrl));
+  accounts.db.prepare('DELETE FROM members WHERE user_id=?').run(b);
+  assert.deepEqual((await authors())[1],{id:b,name:'Other author'});
+});

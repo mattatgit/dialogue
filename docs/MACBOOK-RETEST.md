@@ -1,5 +1,43 @@
 # MacBook acceptance and Stage 3 retest
 
+## Current candidate · V2.0.2 (20003)
+
+6 December 2026. The baseline was V2.0.1/20002 at `0ed7fc4415643d8584d5a5bff068416f059d9479`. Matt verified on his MacBook that his project, conversation, avatar and GPT-6.2 Sol connection survived replacement. He selected a photo in the native chooser and made a successful Notes → Sketch edit. He confirmed that History replaced the conversation and that the oldest and current states were correct. He saw a brief backdrop flash on View and Back to conversation. He did not use Restore. His new chat message still showed initials. He did not notice the progress text during the edit.
+
+### What changed
+
+- Conversation reads now resolve each author’s current photo by stable member ID and project workspace. Existing and new messages reflect photo changes. A removed photo falls back to initials. A missing or former member keeps the recorded author attribution. Reading the conversation and fetching the image still require the existing permissions.
+- The canvas measures each incoming static preview before revealing it. Managed previews appear on load. A static page that prevents measurement offers **Show full page**. Notices and navigation use the active preview channel. Select now always enables or disables the toolbar button, even when the annotation layer also carries the selected tool name.
+- Expanded navigation uses a 32 pt icon slot and a common label edge. The compact editor uses the same slots. The Figma Share chevron has its own 24 pt slot. The original Send arrow points up, at its designed proportions in a 32 pt button, in both composers. App menus align their entries to the left. The native menu controls keep system presentation.
+- Settings includes the Passkey row alongside the avatar, the stored key count, and an explanation of local Mac sign-in. The local app’s startup session comes from the Mac. Shared account passkey enrolment and workspace invitations remain unavailable here. The invitation row uses the Figma icon and identifies the actual workspace.
+- The scrollable Settings panel now fits the visible height. The native window integrates its title bar with the web header, keeps the system window buttons and has a draggable header region clear of the actions. Startup also fits the saved window to the available screen.
+
+### Evidence
+
+| Check | Result |
+| --- | --- |
+| Full application suite | 215 passed. Zero failures or skips. Includes worker supervision, account access, chat photo changes/removal, live activity, pointer and keyboard submission, and browser wheel scrolling. |
+| Chat, installed runtime | Four existing messages displayed the test user's uploaded photo in actual WebKit. The installed runtime reopened the profile and returned the correct image for each author. Two members with the same name, a missing ID, a removed member and a different workspace were also exercised. |
+| History, native paint comparison | With first layout deliberately delayed, V2.0.1 showed 9,527 sampled backdrop pixels on View and 8,849 on Back to conversation. The corrected candidate showed zero in both pending snapshots and both first measured snapshots. Both settled transitions preserved the 22 pt radius and Select targeted the same heading. Browsing preserved the checkpoint list. |
+| Settings on a laptop-sized native window | At 1100 × 650 and 900 × 560, the old final control extended 16 pt past the visible window at maximum scroll. In the new build its lower edge was 68 pt above the window bottom at both sizes. Native Tab reached Grid opacity at both sizes. The Chromium wheel-input check reached it at 900 × 560. |
+| Native window and controls | Genuine close, minimise and zoom buttons were enabled. Resize, minimise/reopen and a full-screen round trip passed. Hit testing confirmed the drag region excludes the editor action. The compact rail and canvas did not overlap at 900 pt wide. |
+| Interface dimensions | Native WebKit measured Share at 88 × 32 pt, chevron at 24 × 24 pt and the upright send glyph at approximately 7.86 × 10.67 pt. All Share menu entries aligned to the leading edge. Expanded navigation labels shared x = 64 pt. |
+| Installed workflow | Bundled OMP 19.2.1 with a disposable provider created a project, edited via Select, Area and Arrow, installed dependencies, ran a managed preview, recovered from a failed build and restored a checkpoint. Managed interaction and reopening passed. |
+| Installer and updater | DMG checksum and post-use app signature verified. The signed local test feed updated V2.0.1 to V2.0.2, then the previous app reopened the same managed project, conversation and fixture connection after rollback. |
+
+The installer is an internal Apple Silicon macOS 26+ build, 402,818,222 bytes. SHA-256 `971e2fa36e333772de041996d0f4ca65ca9bc4e8d2b5b8c8cfbcf42cf7cb632f`. Developer ID signing and notarisation remain distribution work. No new real-provider request was made. Working-status evidence comes from the slow fixture. Screen captures that come from WebKit contain the web content area; AppKit window behavior was checked separately.
+
+### Matt’s short retest
+
+1. Quit Dialogue. Open **Dialogue-2.0.2-Internal-arm64.dmg**, drag Dialogue into Applications and choose **Replace**. Open your existing project. Your photo should now appear on the message where you asked to rename Notes to Sketch. You can check it without sending another message or uploading the image again.
+2. Open History, view the oldest checkpoint, then choose **Back to conversation**. Watch the outside edge during both transitions. The colored backdrop should stay inside the prototype.
+3. Compare the left navigation in Projects, Settings and the editor. Open the project tile menu and the Share dropdown. Check the chevron and text alignment. Type a few letters to see the upward send arrow, then clear the input. The same arrow appears on a canvas comment.
+4. Open Settings and resize the window to your usual laptop size. Check the Passkey row and workspace invitation row. Use the trackpad to reach Grid opacity and the space below it. Drag the integrated header and try the normal Mac window controls.
+
+The remaining design queue includes the project-tile hover, picker/Rename/Create focus styling, and the Design systems empty or unavailable state. The earlier V2.0.1 record below is retained for provenance. Its deferred list describes that earlier candidate.
+
+## Earlier candidate · V2.0.1 (20002)
+
 6 December 2026 · Internal V2.0.1, build 20002 · Apple Silicon, macOS 26+
 
 ## What Matt established

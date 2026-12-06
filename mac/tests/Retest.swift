@@ -48,38 +48,175 @@ import UniformTypeIdentifiers
         return window.attachedSheet as! NSOpenPanel
     }
     func page(_ name:String) async throws {
-        view.load(URLRequest(url:origin.appendingPathComponent(name)))
+        if view.url?.path != "/"+name {view.load(URLRequest(url:origin.appendingPathComponent(name)))}
         try await waitFor(name) {try await js("return location.pathname === '/\(name)' && document.readyState==='complete'") as? Bool == true}
     }
+    // Measure the installed window and the actual WebKit scroll viewport at two laptop sizes.
+    let oldFrame = window.frame
+    var chrome: [[String:Any]] = []
+    for size in [NSSize(width:1100,height:650),NSSize(width:900,height:560)] {
+        window.setContentSize(size)
+        if let screen=window.screen {
+            var rect=window.frame
+            rect.origin=NSPoint(x:screen.visibleFrame.midX-rect.width/2,y:screen.visibleFrame.midY-rect.height/2)
+            window.setFrame(rect,display:true)
+        }
+        try await page("settings.html")
+        try await waitFor("Settings with profile") {try await js("return !!document.querySelector('.design-settings .design-account')") as? Bool == true}
+        _ = try await js("document.querySelector('[name=gridSize]').focus();return true")
+        key("\t",48)
+        try await Task.sleep(for:.milliseconds(350))
+        let layout = try await js("""
+            const main=document.querySelector('.main'), opacity=document.querySelector('[name=gridOpacity]');
+
+            const focusBottom=opacity.getBoundingClientRect().bottom;
+            const focusTop=main.scrollTop;
+            main.scrollTop=main.scrollHeight;
+            const r=opacity.getBoundingClientRect(), shell=main.getBoundingClientRect();
+            return {innerHeight,mainBottom:shell.bottom,lastControlBottom:r.bottom,bottomPadding:shell.bottom-r.bottom,focusBottom,focusTop,
+              focused:document.activeElement.name||document.activeElement.tagName,
+              keyboardReached:document.activeElement===opacity && focusBottom<=innerHeight,
+              passkey:!!document.querySelector('.settings-passkey-row').getClientRects().length,
+              passkeyAddEnabled:!document.querySelector('[data-add-passkey]').disabled,
+              invitation:document.querySelector('.design-invite-row button')?.textContent || '',
+              navRows:[...document.querySelectorAll('.design-nav-item')].map(a=>{const r=a.getBoundingClientRect();
+                return {left:r.left,top:r.top,width:r.width,height:r.height,icon:a.querySelector('img').getBoundingClientRect().x,
+                  label:a.lastElementChild.getBoundingClientRect().left};})};
+            """) as! [String:Any]
+        var facts=layout
+        facts["windowWidth"]=window.frame.width
+        facts["windowHeight"]=window.frame.height
+        facts["fitsScreen"]=window.screen?.visibleFrame.contains(window.frame)
+        facts["integrated"]=window.styleMask.contains(.fullSizeContentView) && window.titleVisibility == .hidden && window.titlebarAppearsTransparent
+        facts["windowControls"]=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].allSatisfy{window.standardWindowButton($0)?.isEnabled==true}
+        chrome.append(facts)
+        try save("laptopSettings",chrome)
+    }
+    let oldBuild=FileManager.default.fileExists(atPath:support.appendingPathComponent("compare-previous").path)
+    _ = try await js("document.querySelector('.main').scrollTop=0; return true")
+    func screenshot(_ name:String) async throws {
+        let image=try await view.takeSnapshot(configuration:nil)
+        guard let tiff=image.tiffRepresentation,let png=NSBitmapImageRep(data:tiff)?.representation(using:.png,properties:[:]) else {throw failure(name)}
+        try png.write(to:support.appendingPathComponent(name+".png"))
+    }
+    try await screenshot("settings-laptop")
+    window.setFrame(oldFrame,display:true)
     // Exercise the same URL as both the latest historic snapshot and the current preview.
     try await page("projects.html")
     try await waitFor("project tile") {try await js("return !!document.querySelector('.design-tile a')") as? Bool == true}
     _ = try await js("document.querySelector('.design-tile a').click()")
     try await waitFor("rounded prototype") {try await js("return document.querySelector('.review-frame-host')?.style.clipPath.includes('round') === true") as? Bool == true}
     try save("roundedPreviewReady",true)
+    _ = try await js("document.querySelector('.review-header .design-primary').click(); return true")
+    let controls=try await js("""
+      const size=e=>{if(!e)return [];const r=e.getBoundingClientRect();return [r.width,r.height]};
+      const box=q=>document.querySelector(q);
+      return {share:size(box('.review-header .design-primary')),chevron:size(box('.review-header .design-primary img')),
+        menu:[...document.querySelectorAll('.design-menu button')].map(b=>getComputedStyle(b).justifyContent),
+        send:size(box('.conversation-composer .composer-enter-icon img')),annotationAsset:box('.review-composer .composer-enter-icon img').getAttribute('src'),
+        mode:document.body.dataset.mode, canvasLeft:box('.review-canvas').getBoundingClientRect().left, railLeft:box('.conversation-sidebar').getBoundingClientRect().left, railWidth:box('.conversation-sidebar').offsetWidth,
+        compact:[...document.querySelectorAll('.design-nav-item')].map(a=>size(a))};
+      """) as! [String:Any]
+    try save("editorControls",controls)
+    try await screenshot("editor-menu")
+    _ = try await js("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true")
+    if !oldBuild {
+      guard controls["chevron"] as? [Int]==[24,24], controls["share"] as? [Int]==[88,32],
+            let menu=controls["menu"] as? [String], !menu.isEmpty, menu.allSatisfy({$0=="flex-start"}),
+            let arrow=controls["send"] as? [Double], arrow.count==2, abs(arrow[0]-7.86)<0.2, abs(arrow[1]-10.68)<0.2
+      else {throw failure("Incorrect editor control dimensions or menu placement")}
+      guard let canvas=controls["canvasLeft"] as? Double, let rail=controls["railWidth"] as? Double,
+            let left=controls["railLeft"] as? Double, canvas>=left+rail else {throw failure("Editor rail overlaps the canvas")}
+    }
+    // Save actual WebKit snapshots while the QA page holds and then releases its first layout.
+    var outsidePixels: [String:Int] = [:]
+    let capture = Task { @MainActor in
+        var previous = ""
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(for:.milliseconds(35))
+                guard let name = try await view.evaluateJavaScript("document.documentElement.dataset.paintRequest || ''") as? String,
+                      ["view-pending","view-visible","back-pending","back-visible"].contains(name), name != previous else { continue }
+                let viewport = try await view.evaluateJavaScript("(()=>{const r=document.querySelector('.review-scroll').getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()") as! [Double]
+                let configuration = WKSnapshotConfiguration()
+                configuration.rect = CGRect(x:viewport[0],y:viewport[1],width:viewport[2],height:viewport[3])
+                let image = try await view.takeSnapshot(configuration:configuration)
+                guard let tiff = image.tiffRepresentation,
+                      let png = NSBitmapImageRep(data:tiff)?.representation(using:.png,properties:[:]) else { throw failure("Snapshot failed") }
+                try png.write(to:support.appendingPathComponent(name + ".png"))
+                guard let bitmap = NSBitmapImageRep(data:png), let cg = bitmap.cgImage,
+                      let srgb = CGColorSpace(name:CGColorSpace.sRGB) else {throw failure("Cannot read preview pixels")}
+                let width = min(cg.width,480), height = max(1,cg.height * width / cg.width)
+                var pixels = [UInt8](repeating:0,count:width * height * 4)
+                try pixels.withUnsafeMutableBytes { buffer in
+                    guard let context = CGContext(data:buffer.baseAddress,width:width,height:height,bitsPerComponent:8,
+                        bytesPerRow:width*4,space:srgb,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else {throw failure("Cannot sample preview")}
+                    context.draw(cg,in:CGRect(x:0,y:0,width:width,height:height))
+                }
+                var count = 0
+                for offset in stride(from:0,to:pixels.count,by:4) {
+                    let r=Int(pixels[offset]), g=Int(pixels[offset+1]), b=Int(pixels[offset+2])
+                    if (abs(r-249)<8 && abs(g-200)<8 && b<16) || (abs(r-223)<8 && abs(g-11)<8 && abs(b-173)<8) { count += 1 }
+                }
+                outsidePixels[name]=count
+                try save("backdropPixels",outsidePixels)
+                previous = name
+                _ = try await view.evaluateJavaScript("document.documentElement.dataset.paintDone='\(name)'")
+            } catch { if !Task.isCancelled {try? save("snapshotError",String(describing:error))} }
+        }
+    }
+    defer { capture.cancel() }
     let transitions = try await js("""
         const q=s=>document.querySelector(s), frame=q('[data-review-frame]'), host=q('.review-frame-host');
-        const wait=async(test,label)=>{const end=Date.now()+12000;while(Date.now()<end){if(test())return;await new Promise(r=>setTimeout(r,80));}throw Error(label+' at '+document.querySelector('.conversation-sidebar').dataset.pane)};
+        const wait=async(test,label)=>{const end=Date.now()+12000;while(Date.now()<end){if(test())return;await new Promise(r=>setTimeout(r,80));}throw Error(label+' at '+document.querySelector('.conversation-sidebar').dataset.pane+'; historyHidden='+q('.design-history').hidden+'; selectionDisabled='+q('button[data-tool=selection]').disabled+'; clip='+host.style.clipPath+'; initialClip='+clip+'; url='+frame.src)};
         const shape=()=>host.style.clipPath, first=frame.src, clip=shape();
         const before=await (await fetch('/api/design/projects/'+new URL(location.href).searchParams.get('id'))).json();
         const geometry=()=>{const r=host.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round).join(',')};
         const bounds=geometry();const changes=[];
+        const shots=document.documentElement.dataset;
+        const capture=async name=>{shots.paintRequest=name;await wait(()=>shots.paintDone===name,'capture '+name)};
+        let muted=false, messages=0, frames=0, exposed=0, sampling=false;
+        const delayLayout=e=>{
+          if(muted && e.source===frame.contentWindow && e.data?.type==='layout' && e.data.channel===window.DialogueWorkspace.channel){
+            e.stopImmediatePropagation();messages++;
+          }
+        };
+        const sample=()=>{
+          if(!sampling)return;
+          frames++;
+          if(getComputedStyle(host).visibility==='visible' && getComputedStyle(host).clipPath==='none')exposed++;
+          requestAnimationFrame(sample);
+        };
+        addEventListener('message',delayLayout,true);
+        async function firstPaint(direction,oldURL) {
+          await wait(()=>messages>0 && frame.src!==oldURL,'new document layout');
+          if(getComputedStyle(host).visibility==='visible' && getComputedStyle(host).clipPath==='none') exposed++;
+          await capture(direction+'-pending');
+          muted=false;
+          frame.contentWindow.postMessage({scope:'dialogue-review',type:'measure',channel:window.DialogueWorkspace.channel},new URL(frame.src).origin);
+          await wait(()=>getComputedStyle(host).visibility==='visible' && shape()===clip,'measured document');
+          await capture(direction+'-visible');
+        }
         for(const which of ['latest','oldest']){
           q('.design-history-button').click();
           if(q('dialog[open]')||q('.conversation-messages').getClientRects().length)throw Error('History must replace conversation');
           const rows=[...document.querySelectorAll('.design-history [data-action=view]')];
           if(rows.length<2)throw Error('Fixture needs two checkpoints');
+          if(which==='oldest'){muted=true;messages=0;sampling=true;sample()}
           (which==='latest'?rows[0]:rows.at(-1)).click();
+          if(which==='oldest')await firstPaint('view',first);
           await wait(()=>q('[aria-current=true] [data-action=view]') && (which==='latest'||frame.src!==first) && shape()===clip,'historical shape');
           const snapshot=frame.src;
+          if(which==='oldest'){muted=true;messages=0}
           q('.design-history-back').click();
-          await wait(()=>q('.design-history').hidden && !q('[data-tool=selection]').disabled && shape()===clip && (which==='latest'||frame.src!==snapshot),'return to current');
+          if(which==='oldest'){await firstPaint('back',snapshot);sampling=false}
+          await wait(()=>q('.design-history').hidden && !q('button[data-tool=selection]').disabled && shape()===clip && (which==='latest'||frame.src!==snapshot),'return to current');
           if(geometry()!==bounds || (which==='latest' && frame.src!==first))throw Error('Returning moved or reloaded the current prototype');
           let selection;
           const receive=e=>{if(e.source===frame.contentWindow && e.data?.type==='selection' && e.data.action==='select')selection=e.data.selection};
           addEventListener('message',receive);
           try{
-            q('[data-tool=selection]').click();
+            q('button[data-tool=selection]').click();
             const rect=frame.getBoundingClientRect(), scale=rect.width/frame.offsetWidth;
             q('.review-hit-layer').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,clientX:rect.left+115*scale,clientY:rect.top+126*scale}));
             await wait(()=>selection && !q('[data-annotation-form]').hidden,'annotation target');
@@ -88,11 +225,18 @@ import UniformTypeIdentifiers
           }finally{removeEventListener('message',receive)}
           changes.push({transition:which,clip,geometry:bounds,selected:selection.tag,sameDocument:which==='latest' && frame.src===first});
         }
+        removeEventListener('message',delayLayout,true);
+        changes.push({renderSamples:frames,unclippedVisibleSamples:exposed});
         const after=await (await fetch('/api/design/projects/'+new URL(location.href).searchParams.get('id'))).json();
         if(JSON.stringify(before.project.history)!==JSON.stringify(after.project.history)||before.project.latest!==after.project.latest)throw Error('History changed during view');
         return changes;
         """)
     try save("historyTransitions",transitions)
+    let sample = (transitions as? [[String:Any]])?.last
+    guard let frames=sample?["renderSamples"] as? Int, frames>0,
+          sample?["unclippedVisibleSamples"] as? Int == 0,
+          outsidePixels.count==4, outsidePixels.values.allSatisfy({ $0==0 })
+    else {throw failure("Unclipped preview backdrop was visible during a History transition")}
     _ = try await js("document.querySelector('[data-add-attachment]').click()")
     _ = try await js("document.querySelector('[data-add-file]').focus()")
     key(" ",49)
@@ -145,4 +289,46 @@ import UniformTypeIdentifiers
     let retained=try await js("return (await (await fetch('/api/auth/session')).json()).user.avatarUrl")
     guard avatar as? String == retained as? String else {throw failure("Cancel replaced avatar")}
     try save("cancelPreservedAvatar",true)
+    try await page("projects.html")
+    try await waitFor("return to project") {try await js("return !!document.querySelector('.design-tile a')") as? Bool == true}
+    _ = try await js("document.querySelector('.design-tile a').click()")
+    try await waitFor("all message authors show the uploaded photo") {
+        try await js("""
+            const cards=[...document.querySelectorAll('[data-message-user]')];
+            const url=(await (await fetch('/api/auth/session')).json()).user.avatarUrl;
+            return !!url && cards.length===4 && cards.every(card=>{
+              const img=card.querySelector('.message-user-photo');
+              return img?.getAttribute('src')===url && img.complete && img.naturalWidth>0;
+            });
+            """) as? Bool == true
+    }
+    if !oldBuild {
+        for facts in chrome {
+            guard facts["fitsScreen"] as? Bool==true, facts["integrated"] as? Bool==true,
+                  facts["windowControls"] as? Bool==true, facts["passkey"] as? Bool==true,
+                  facts["passkeyAddEnabled"] as? Bool==false, facts["invitation"] as? String=="Invite",
+                  facts["keyboardReached"] as? Bool==true,
+                  (facts["lastControlBottom"] as? Double ?? .infinity)<(facts["innerHeight"] as? Double ?? 0)-8
+            else {throw failure("Settings window, focus or controls failed; see laptopSettings")}
+        }
+    }
+    if !oldBuild {
+        let content = window.contentView!
+        let dragPoint=NSPoint(x:content.bounds.midX,y:content.bounds.maxY-36)
+        guard let drag=content.hitTest(dragPoint), String(describing:type(of:drag))=="HeaderDragArea",
+              content.hitTest(NSPoint(x:content.bounds.maxX-50,y:content.bounds.maxY-40)) !== drag
+        else {throw failure("Title bar drag region overlaps editor actions")}
+        window.miniaturize(nil)
+        try await waitFor("minimise") { window.isMiniaturized }
+        window.deminiaturize(nil)
+        try await waitFor("reopen minimised window") { !window.isMiniaturized }
+        window.makeKeyAndOrderFront(nil)
+        window.toggleFullScreen(nil)
+        try await waitFor("full screen") { window.styleMask.contains(.fullScreen) }
+        try await Task.sleep(for:.milliseconds(900))
+        window.toggleFullScreen(nil)
+        try await waitFor("return from full screen") { !window.styleMask.contains(.fullScreen) }
+        try save("windowLifecycle",["dragRegionHitTest":true,"minimiseAndReopen":true,"fullScreenRoundTrip":true])
+    }
+    try save("conversationPhotosLoaded",4)
 }

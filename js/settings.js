@@ -41,6 +41,7 @@ async function renderMembers() {
 async function renderPasskeys() {
   const keys=(await api('/api/account/passkeys')).passkeys;
   $('[data-passkey-count]').textContent=keys.length?`${keys.length} passkey${keys.length===1?'':'s'} registered`:'No passkeys registered';
+  if(window.dialogueAppVersion) return; // The installed app opens a session for the local Mac user.
   $('[data-key-manager]').hidden=!keys.length;
   $('[data-passkey-list]').replaceChildren(...keys.map(key=>managementRow(key.name,textButton('Remove',async()=>{
     if(!confirm('Remove this passkey? You can still sign in using an email code.'))return;
@@ -128,20 +129,35 @@ async function init() {
     const {nav,node:make,version}=await import('./design-shell.mjs');
     const side=make('nav',{className:'design-nav',ariaLabel:'Navigation'});document.body.append(side);await nav(side,'settings');
     document.body.classList.add('design-settings');
+    const passkeys=$('.settings-passkey-row');
+    const passkeyLabel=make('span',{className:'design-field-label',id:'design-passkey-label',textContent:'Passkey'});
+    passkeys.setAttribute('role','group');
+    passkeys.setAttribute('aria-labelledby',passkeyLabel.id);
+    $('.settings-identity-fields').append(passkeyLabel,passkeys);
     if(window.dialogueAppVersion) {
-      $('.settings-passkey-row').hidden=true;
+      const reason='This app opens with your Mac account. Passkey sign-in requires a shared Dialogue account.';
+      $('[data-add-passkey]').disabled=true;
+      const note=make('small',{className:'design-field-note',id:'design-passkey-note',textContent:reason});
+      $('[data-add-passkey]').setAttribute('aria-describedby',note.id);
+      passkeys.after(note);
       $('[data-sign-out]').hidden=true;
       $('#members .section-manager').hidden=true;
-      $('#account-title').textContent='Profile';
+      $('#account-title').textContent='Account and authentication';
     }
     const updateRow=window.dialogueAppVersion ? (await import('./mac-update.mjs')).updateRow(make) : make('div',{className:'settings-row-card'},make('span',{textContent:'Dialogue '+version+' is installed'}),make('button',{type:'button',disabled:true,textContent:'Update unavailable'}));
     const section=make('section',{className:'settings-section',id:'app'},make('h2',{textContent:'App'}),updateRow);
     $('#members').before(section);
     if(location.hash==='#app')requestAnimationFrame(()=>section.scrollIntoView({block:'center'}));
-    $('#members').append(make('div',{className:'settings-row-card'},make('span',{textContent:'Invite someone to Dialogue'}),make('button',{type:'button',disabled:true,textContent:'Invite unavailable'})));
+    const invite=make('div',{className:'settings-row-card settings-member design-invite-row'},
+      make('span',{className:'settings-member-avatar'},make('img',{src:'/assets/design-v2/invite.svg',alt:''})),
+      make('span',{className:'settings-member-copy'},make('strong',{textContent:'Invite someone to '+session.workspace.name}),
+        make('small',{id:'design-invite-note',textContent:'Available with shared workspaces'})),
+      make('button',{type:'button',className:'settings-text-button',disabled:true,textContent:'Invite'}));
+    invite.lastElementChild.setAttribute('aria-describedby','design-invite-note');
+    $('[data-settings-members]').after(invite);
     $('#account-email').remove();document.querySelector('label[for=account-email]')?.remove();
   }
-  bindProfile();providerState={disconnected:true,model:null};$('[data-settings-providers]').replaceChildren(...popular.map(([id,name,icon])=>providerRow({id,name,available:false},icon)));await Promise.all([window.dialogueAppVersion ? undefined : renderPasskeys(),renderMembers(),refreshConnection()]);
+  bindProfile();providerState={disconnected:true,model:null};$('[data-settings-providers]').replaceChildren(...popular.map(([id,name,icon])=>providerRow({id,name,available:false},icon)));await Promise.all([renderPasskeys(),renderMembers(),refreshConnection()]);
   $('[data-check-connection]').addEventListener('click',e=>act(e.currentTarget,async()=>{await api('/api/agent/check','POST');await refreshConnection();}));
   const menu=$('[data-profile-menu]'),profile=$('[data-profile-button]');const close=()=>{menu.hidden=true;profile.setAttribute('aria-expanded','false');};
   profile.addEventListener('click',()=>{menu.hidden=!menu.hidden;profile.setAttribute('aria-expanded',String(!menu.hidden));});

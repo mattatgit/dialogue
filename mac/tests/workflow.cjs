@@ -10,7 +10,7 @@ const {createInterface} = require('node:readline');
 const [app, profile, mode='create'] = process.argv.slice(2);
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const seen = new Set();
-const page = label => '<!doctype html><meta charset="utf-8"><title>Dock</title><style>body{background:#ffcc00;margin:0}main{position:absolute;left:80px;top:100px;width:280px;height:180px;border-radius:22px;background:white}h1{margin:12px}</style><main data-dialogue-root><h1>'+label+'</h1><button onclick="this.textContent=\'Opened\'">Notes</button></main>';
+const page = label => '<!doctype html><meta charset="utf-8"><title>Dock</title><style>body{background:'+ (label === 'Pocket dock' ? '#df0bad' : '#f9c806') +';margin:0}main{position:absolute;left:80px;top:100px;width:280px;height:180px;border-radius:22px;background:white}h1{margin:12px}</style><main data-dialogue-root><h1>'+label+'</h1><button onclick="this.textContent=\'Opened\'">Notes</button></main>';
 function changes(text) {
   if(text.includes('Break the preview')) return {'site/index.html':'<!doctype html><body></body>'};
   if(text.includes('Use the managed preview')) return {
@@ -97,7 +97,9 @@ async function main() {
       if(mode==='verify-retest') {
         const checks=JSON.parse(await fs.readFile(path.join(profile,'retest.json'),'utf8'));
         assert.ok(checks.droppedAvatar);
-        assert.equal((await api('/api/auth/session')).user.avatarUrl,checks.droppedAvatar);
+        const who = (await api('/api/auth/session')).user;
+        assert.equal(who.avatarUrl,checks.droppedAvatar);
+        assert.ok((await api(base+'/conversation')).requests.every(r=>r.actor.id===who.id && r.actor.avatarUrl===who.avatarUrl));
       }
       assert.equal(reopened.latest,original.latest);assert.equal(reopened.history.length,original.count);
       assert.equal((await api(base+'/conversation')).requests.length,original.requests);
