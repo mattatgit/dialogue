@@ -1,5 +1,12 @@
 (() => {
-  if (document.documentElement.dataset.localDesign) { import('./design-editor.mjs'); return; }
+  if (document.documentElement.dataset.localDesign) {
+    import('./design-editor.mjs').catch(() => {
+      const status = document.querySelector('[data-load-state]');
+      status.hidden = false;
+      status.textContent = 'The editor could not open. Reopen the project to try again.';
+    });
+    return;
+  }
   const body = document.querySelector('[data-workspace-body]');
   const frame = document.querySelector('[data-prototype-frame]');
   const frameShell = document.querySelector('[data-prototype-frame-shell]');
@@ -20,6 +27,7 @@
   let snapshotEvents = null, branchEvents = null, branchPreview = true;
 
   if (!frame || !frameShell || !state || !body) return;
+  state.textContent = 'Loading workspace…';
 
   const showError = (message) => {
     state.textContent = message;

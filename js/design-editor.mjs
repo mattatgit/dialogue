@@ -1,3 +1,5 @@
+// Register the shared canvas and conversation listeners before announcing the workspace.
+import './prototype-review.mjs';
 import { $, node, api, nav, menu, duplicate, confirmAction, message } from './design-shell.mjs';
 if (document.readyState === 'loading')
   await new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
@@ -19,7 +21,6 @@ let project,
   inHistory = false,
   renewAt = 0;
 const fire = (name, detail) => dispatchEvent(new CustomEvent('dialogue:' + name, { detail }));
-document.body.classList.add('design-editor');
 const sidebar = node('nav', { className: 'design-nav compact', ariaLabel: 'Navigation' });
 document.body.append(sidebar);
 await nav(sidebar, 'projects', true);
@@ -45,6 +46,7 @@ for (const icon of document.querySelectorAll('.composer-enter-icon')) {
   );
 }
 const switcher = $('.review-mode-switch');
+switcher.hidden = true;
 switcher.querySelector('[data-mode-button=comment]').lastChild.textContent = 'Build';
 const zoom = node('select', { ariaLabel: 'Preview zoom' });
 for (const z of [50, 75, 100, 125, 150]) zoom.add(new Option(z + '%', String(z / 100), z === 100, z === 100));
@@ -66,6 +68,7 @@ const share = node('button', {
   type: 'button',
   className: 'design-primary',
   ariaLabel: 'Project actions',
+  disabled: true,
 },shareLabel,shareChevron);
 share.setAttribute('aria-haspopup', 'menu');
 $('.review-header').append(share);

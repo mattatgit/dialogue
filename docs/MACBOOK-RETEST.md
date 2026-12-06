@@ -1,6 +1,30 @@
 # MacBook acceptance and Stage 3 retest
 
-## Current candidate · V2.0.2 (20003)
+## Current candidate · V2.0.3 (20004)
+
+This internal build follows Matt’s MacBook retest of V2.0.2 at `d8c42c7399e7752ad9381e56b29ec202e08b1cd0`.
+
+### What to check on the MacBook
+
+1. Quit Dialogue with Command-Q. Open **Dialogue-2.0.3-Internal-arm64.dmg**, drag **Dialogue** into **Applications**, choose **Replace**, and reopen it.
+2. In Projects, click the existing Laptop test tile. The white panel should move smoothly into the editor. Watch the top bar for the old text or mode switch. Repeat once. With macOS Reduce Motion enabled, the editor should open directly.
+3. Check the red, yellow and green controls in the integrated header. Try dragging the empty middle of the header, minimising, and going into and out of full screen. The system manages the controls in full screen.
+4. View the oldest checkpoint in History and choose **Back to conversation**. The preview should keep its rounded boundary. Close the window with the red button and reopen Dialogue. Your project, conversation and photo should be there. These checks need no model request.
+
+### Changes and evidence
+
+- Project opening uses the Figma tile’s click timing of 100 ms with ease-out. The prototype link has no destination frame assigned in Figma. We used the existing Projects panel and editor canvas as the two layout positions. This entry animation runs once per editor document and respects Reduce Motion. [Projects in Figma](https://www.figma.com/design/YXlBjYhWIS1sfu8cffH5un/Dialogue?node-id=389-6183)
+- The local server now sends the editor’s appearance in the initial HTML. The shared canvas and conversation listeners load before the editor announces the project. This also fixes a startup race reproduced on the second project open during native testing.
+- The new first-frame regression reproduced legacy breadcrumbs, the mode switch and toolbar controls in V2.0.2. Chromium rendered the complete 100 ms transition in V2.0.3 with no legacy controls detected. Under Reduce Motion the canvas stayed still. Blocking the editor module produced a retry instruction and kept the hosted controls hidden.
+- In the packaged WKWebView, the test Mac’s window was occluded and WebKit suspended its animation clock. Sampling the actual animation at 0, 50 and 100 ms gave canvas left edges of 216, 298.16 and 336 pt. The visible MacBook check above covers how the transition feels.
+- AppKit supplies the window buttons and their actions. At 1100 × 650 and 900 × 560 pt, native hit testing found their centres at (38, 40), (58, 40) and (78, 40) from the content’s top left. The OS supplies 14 × 14 pt controls. The old locations were clear. Minimise/reopen, the green-button action, full-screen round trip, header drag-area hit testing, and red-button close with process exit passed.
+- Current and oldest History transitions retained their clipping and heading selection. Four WKWebView snapshots across View and Back had zero yellow backdrop pixels outside the rounded prototype. The reopened project loaded the author’s photo on all four disposable messages.
+- The full application suite passed 216/216, with zero skipped. The native WebKit gate passed. The installed app and bundled OMP 19.2.1 passed static and managed edits, Select/Area/Arrow context, offline dependency installation, preview interaction, failed-build recovery, restore and reopen with a local fixture provider. Matt’s last observed real-provider edit remains the earlier Notes → Sketch change. Working-progress text remains manually unobserved.
+- Disk-image verification, strict bundle signature verification and bundled-tool portability checks passed. The test update feed took V2.0.2 to V2.0.3 and back to V2.0.2 with the disposable managed project and fixture connection intact.
+
+The internal Apple Silicon installer for macOS 26+ is 402,965,928 bytes. SHA-256 `61cca02b07eb96666a7823785cc62d18b90fcefdfd7c2010f4fa8e476da06e0b`.
+
+## Earlier candidate · V2.0.2 (20003)
 
 6 December 2026. The baseline was V2.0.1/20002 at `0ed7fc4415643d8584d5a5bff068416f059d9479`. Matt verified on his MacBook that his project, conversation, avatar and GPT-6.2 Sol connection survived replacement. He selected a photo in the native chooser and made a successful Notes → Sketch edit. He confirmed that History replaced the conversation and that the oldest and current states were correct. He saw a brief backdrop flash on View and Back to conversation. He did not use Restore. His new chat message still showed initials. He did not notice the progress text during the edit.
 

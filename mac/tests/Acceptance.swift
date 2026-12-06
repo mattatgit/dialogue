@@ -5,6 +5,30 @@ import WebKit
 
 // The QA bundle records the result of clicking a known disposable prototype.
 @MainActor func observeAcceptancePreview(_ configuration: WKWebViewConfiguration) {
+    let navigationProbe = """
+    if(location.pathname === '/workspace.html') {
+      const trace = window.qaNavigation = {samples:0,legacy:[],left:[],duration:0,finished:false,reduced:matchMedia('(prefers-reduced-motion: reduce)').matches};
+      const sample = () => {
+        if(!document.querySelector('.review-header')) return;
+        trace.samples++;
+        const canvas=document.querySelector('.review-canvas');
+        if(canvas && trace.left.length<100) trace.left.push(canvas.getBoundingClientRect().left);
+        for(const selector of ['.review-header .review-mode-switch','.review-crumb','.review-home','.review-top-actions','.review-canvas > .grid-toggle']) {
+          if(document.querySelector(selector)?.getClientRects().length && !trace.legacy.includes(selector)) trace.legacy.push(selector);
+        }
+        if(document.querySelector('[data-load-state]')?.innerText === 'Loading workspace…') trace.legacy.push('loading text');
+      };
+      const observer = new MutationObserver(()=>{if(document.readyState !== 'loading') sample()});
+      observer.observe(document,{childList:true,attributes:true,subtree:true});
+      const frames = () => {sample();if(performance.now()<2000) requestAnimationFrame(frames)};
+      requestAnimationFrame(frames);
+      setTimeout(()=>observer.disconnect(),2000);
+      addEventListener('animationend',event=>{
+        if(event.animationName==='open-project'){trace.duration=event.elapsedTime*1000;trace.finished=true;sample()}
+      });
+    }
+    """
+    configuration.userContentController.addUserScript(WKUserScript(source:navigationProbe,injectionTime:.atDocumentStart,forMainFrameOnly:true))
     let probe = """
     if (window === top) {
       addEventListener('message', e => {
@@ -60,6 +84,11 @@ import WebKit
                     try? FileManager.default.removeItem(at:commandFile)
                     do { try await runMacRetest(view:view,origin:origin,support:support) }
                     catch { try? String(describing:error).write(to:support.appendingPathComponent("retest-error.txt"),atomically:true,encoding:.utf8) }
+                }
+                if command["operation"] == "close-window", let window=view.window, let content=window.contentView,
+                   let close=content.hitTest(NSPoint(x:38,y:content.bounds.height-40)) as? NSButton {
+                    close.performClick(nil)
+                    return
                 }
                 if command["operation"] == "quit" { NSApp.terminate(nil);return }
                 if command["operation"] == "update" {

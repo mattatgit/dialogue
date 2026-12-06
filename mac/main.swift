@@ -15,6 +15,9 @@ private final class HeaderDragArea: NSView {
 final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var view: WKWebView!
+    private var headerButtons: [NSButton] = []
+    private var titlebarButtons: [NSButton] = []
+    private let buttonKinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     private var backend: Process?
     private let input = Pipe()
     private let handshake = Pipe()
@@ -83,6 +86,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             window.setFrame(rect,display:false)
         }
         window.makeKeyAndOrderFront(nil)
+        installHeaderButtons(in:content)
         NSApp.activate(ignoringOtherApps:true)
         do {
             try FileManager.default.createDirectory(at:support,withIntermediateDirectories:true,
@@ -93,6 +97,41 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             try startBackend()
         } catch { showFailure(error.localizedDescription) }
     }
+
+    // Ask AppKit for the actual window controls. Their cells, actions, symbols
+    // and native sizes belong to AppKit. Only their windowed positions change.
+    private func installHeaderButtons(in content: NSView) {
+        let originals = buttonKinds.compactMap { window.standardWindowButton($0) }
+        let buttons = buttonKinds.compactMap { NSWindow.standardWindowButton($0, for:window.styleMask) }
+        guard originals.count == buttonKinds.count && buttons.count == originals.count else { return }
+        titlebarButtons = originals
+        headerButtons = buttons
+        for (index, button) in buttons.enumerated() {
+            let size = button.frame.size
+            button.target = window
+            button.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.centerXAnchor.constraint(equalTo:content.leadingAnchor, constant:38 + CGFloat(index) * 20),
+                button.centerYAnchor.constraint(equalTo:content.topAnchor, constant:40),
+                button.widthAnchor.constraint(equalToConstant:size.width),
+                button.heightAnchor.constraint(equalToConstant:size.height)
+            ])
+        }
+        showSystemTitlebarButtons(false)
+    }
+
+    private func showSystemTitlebarButtons(_ show: Bool) {
+        guard !headerButtons.isEmpty else { return }
+        for (original, button) in zip(titlebarButtons, headerButtons) {
+            original.isHidden = !show
+            button.isHidden = show
+        }
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { showSystemTitlebarButtons(true) }
+    func windowDidExitFullScreen(_ notification: Notification) { showSystemTitlebarButtons(false) }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { showSystemTitlebarButtons(false) }
 
     private func installMenus() {
         let bar = NSMenu()

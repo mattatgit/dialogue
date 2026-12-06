@@ -1,4 +1,5 @@
 html[data-local-design] {
+  --projects-left: 216px;
   --design-canvas: #f8f8f8;
   --design-muted: #9ea39e;
   --design-line: #f3f3f3;
@@ -119,7 +120,7 @@ html[data-local-design] {
 }
 .design-surface {
   position: fixed;
-  inset: 80px 8px 8px 216px;
+  inset: 80px 8px 8px var(--projects-left);
   background: white;
   overflow: auto;
   border: 1px solid var(--design-line);
@@ -296,6 +297,9 @@ html[data-local-design] {
 }
 .design-editor .review-crumb,
 .design-editor .review-home,
+.design-editor .review-header > .review-mode-switch,
+.design-editor .review-canvas > [data-grid-toggle],
+.design-editor .review-canvas > [data-reload],
 .design-editor .review-top-actions {
   display: none;
 }
@@ -334,6 +338,12 @@ html[data-local-design] {
   inset: 80px 8px 8px calc(56px + var(--chat-width));
   border: 1px solid var(--design-line);
   border-radius: 16px;
+}
+/* Interpolate the white surface from the Projects inset on entry. The element
+   persists for History and mode changes, which must stay still. */
+@keyframes open-project { from { left: var(--projects-left); } }
+@media (prefers-reduced-motion: no-preference) {
+  .design-editor .review-canvas { animation: open-project 100ms ease-out; }
 }
 .design-canvas-head {
   position: absolute;
@@ -486,8 +496,8 @@ html[data-local-design] {
   display: none;
 }
 @media (max-width: 720px) {
+  html[data-local-design] { --projects-left: 56px; }
   .design-surface {
-    left: 56px;
     padding: 18px;
   }
   .design-nav {

@@ -525,6 +525,18 @@ async function serveAppFile(res, pathname) {
 
   const stat = await fsp.stat(absolute).catch(() => null);
   if (!stat?.isFile()) throw new HttpError(404, 'Not found.');
+  // Local and hosted editors share the canvas markup. Select the local shell before
+  // the browser parses the page, so its first paint uses the final stylesheet.
+  if (localV2 && top === 'workspace.html') {
+    const template = await fsp.readFile(absolute, 'utf8');
+    const html = template.replace('<html ', '<html data-local-design="true" ')
+      .replace('<body class="', '<body class="design-editor ')
+      .replace('<!-- workspace profile stylesheet -->', '<link rel="stylesheet" href="/css/design-v2.css">');
+    res.writeHead(200, {'Content-Type':'text/html; charset=utf-8', 'Content-Length':Buffer.byteLength(html),
+      'Cache-Control':'no-store', 'Referrer-Policy':'same-origin'});
+    res.end(html);
+    return;
+  }
   streamFile(res, absolute, stat, { 'Referrer-Policy': 'same-origin' });
 }
 

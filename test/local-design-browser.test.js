@@ -6,6 +6,53 @@ const { designServer } = require('./helpers/design-server.js');
 const { Workers, workerConfig } = require('../server/workers.js');
 const { previewBrowser, until } = require('../server/browser-driver.js');
 
+test('project navigation keeps legacy controls out of the first frames and honours reduced motion', {
+  skip: process.platform !== 'darwin' || process.env.DIALOGUE_TEST_MAC_LAUNCHD !== '1'
+}, async (t) => {
+  const s = await designServer(t);
+  await s.call('/api/design/projects', {name:'Navigation fixture'});
+  const runtime = new Workers({dataRoot:path.join(s.root,'navigation-browser'), appRoot:path.resolve(__dirname,'..'),
+    config:workerConfig({...s.owner.env,DIALOGUE_WORKER_MODE:'direct'})});
+  const browser = await previewBrowser(runtime, await runtime.directory('browser'));
+  s.after(async () => { await browser.close(); await runtime.shutdown(); });
+  await browser.call('Network.setCookie', {name:'dialogue-session',value:s.owner.headers.Cookie.slice('dialogue-session='.length),url:s.origin});
+  await browser.call('Page.addScriptToEvaluateOnNewDocument', {source:`
+    if(window===top && location.pathname==='/workspace.html') {
+      window.firstFrames={legacy:[],left:[],duration:0};
+      addEventListener('animationend',e=>{if(e.animationName==='open-project') firstFrames.duration=e.elapsedTime*1000});
+      function sample(){
+        const canvas=document.querySelector('.review-canvas');
+        if(canvas) {
+          firstFrames.left.push(canvas.getBoundingClientRect().left);
+          for(const n of document.querySelectorAll('.review-header .review-mode-switch,.review-crumb,.review-home,.review-top-actions,.review-canvas > .grid-toggle')){
+            if(n.getClientRects().length) firstFrames.legacy.push(n.className);
+          }
+        }
+        if(firstFrames.left.length<24) requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+    }`});
+  for(const reduced of [false,true]) {
+    await browser.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:reduced?'reduce':'no-preference'}]});
+    await browser.navigate(s.origin+'/projects.html');
+    await until(()=>browser.evaluate("!!document.querySelector('.design-tile a')"));
+    // Even a missing editor module must never reveal the hosted toolbar.
+    await browser.call('Network.setBlockedURLs',{urls:reduced?['*design-editor.mjs']:[]});
+    await browser.evaluate("document.querySelector('.design-tile a').click()");
+    await until(()=>browser.evaluate('window.firstFrames?.left.length>=24'));
+    const {legacy,left,duration}=await browser.evaluate('firstFrames');
+    assert.deepEqual(legacy,[]);
+    if(reduced) {
+      assert.equal(duration,0);
+      assert.equal(new Set(left).size,1);
+      assert.match(await browser.evaluate("document.querySelector('[data-load-state]').textContent"),/editor could not open/);
+    } else {
+      assert.equal(duration,100);
+      assert.ok(Math.min(...left)<left.at(-1),'Opening surface moved across rendered frames');
+    }
+  }
+});
+
 test(
   'local V2 buttons, annotation, recovery, retry and both duplication entry points',
   { skip: process.platform !== 'darwin' || process.env.DIALOGUE_TEST_MAC_LAUNCHD !== '1', timeout: 180000 },

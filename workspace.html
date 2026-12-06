@@ -1,7 +1,6 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <script src="/js/local-experience.js"></script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Dialogue — Workspace</title>
@@ -9,7 +8,9 @@
   <link rel="stylesheet" href="css/review-shared.css">
   <link rel="stylesheet" href="css/prototype-review.css">
   <link rel="stylesheet" href="css/conversation.css">
-<link rel="stylesheet" href="css/accounts.css"><script defer src="js/account.js"></script></head>
+<link rel="stylesheet" href="css/accounts.css"><script defer src="js/account.js"></script>
+  <!-- workspace profile stylesheet -->
+</head>
 <body class="review-view workspace-review" data-mode="test">
   <header class="review-header">
     <a class="review-home hover-small" href="projects.html" aria-label="Dialogue projects"><svg class="icon"><use href="assets/review-icons.svg#mark"/></svg></a>
@@ -61,7 +62,7 @@
     <button class="grid-toggle hover-small" type="button" data-grid-toggle aria-label="Show grid" aria-pressed="false" title="Show grid"><img src="assets/conversation-grid.svg" alt=""></button>
     <button class="grid-toggle reload-toggle" type="button" data-reload data-restart aria-label="Reload prototype" title="Reload prototype (R)"><img src="assets/conversation-reload.svg" alt=""></button>
     <div class="viewing-build" data-viewing-build hidden><span data-viewing-build-label></span><button type="button" data-return-current aria-label="Return to current build"><img src="assets/conversation-return-close.svg" alt=""></button></div>
-    <div class="review-load-state" role="status" data-load-state data-prototype-state>Loading workspace…</div>
+    <div class="review-load-state" role="status" data-load-state data-prototype-state></div>
     <form class="review-composer" aria-label="Prototype comment" data-annotation-form data-state="default" hidden>
       <div class="composer-heading"><span class="anchor-tag" data-anchor-label>Area</span><button type="button" class="composer-close" aria-label="Close comment" data-close-comment><span class="composer-close-icon" aria-hidden="true"><img class="close-icon-default" src="assets/comment-close-default.svg" alt=""><img class="close-icon-active" src="assets/comment-close-active.svg" alt=""></span></button></div>
       <label class="sr-only" for="annotation-comment">Add your comment</label>

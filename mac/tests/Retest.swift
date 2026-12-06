@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 @MainActor func runMacRetest(view: WKWebView, origin: URL, support: URL) async throws {
     let window = view.window!
+    window.makeKeyAndOrderFront(nil)
+    window.orderFrontRegardless()
     let record = support.appendingPathComponent("retest.json")
     var results: [String:Any] = [:]
     func save(_ key: String, _ value: Any) throws {
@@ -24,6 +26,13 @@ import UniformTypeIdentifiers
             if (try? await condition()) == true {return}
             try await Task.sleep(for:.milliseconds(120))
         }
+        let last = try? await js("""
+            const cards=[...document.querySelectorAll('[data-message-user]')];
+            return {path:location.pathname,visible:document.visibilityState,mode:document.body.dataset.mode,
+              count:cards.length, photos:cards.map(c=>{const i=c.querySelector('img');return [i?.getAttribute('src')||'',i?.complete||false,i?.naturalWidth||0]}),
+              state:document.querySelector('[data-load-state]')?.textContent||'', conversation:document.querySelector('.conversation-sidebar')?.hidden ?? true};
+            """)
+        if let last {try save("lastWindowState",last)}
         throw failure("Timed out waiting for " + name)
     }
     func key(_ text:String,_ code:UInt16) {
@@ -89,6 +98,20 @@ import UniformTypeIdentifiers
         facts["fitsScreen"]=window.screen?.visibleFrame.contains(window.frame)
         facts["integrated"]=window.styleMask.contains(.fullSizeContentView) && window.titleVisibility == .hidden && window.titlebarAppearsTransparent
         facts["windowControls"]=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].allSatisfy{window.standardWindowButton($0)?.isEnabled==true}
+        let content = window.contentView!
+        let frameView = content.superview!
+        var lights: [[String:Any]] = []
+        for (i, kind) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated() {
+            let point=NSPoint(x:38+CGFloat(i)*20,y:content.bounds.height-40)
+            let button=content.hitTest(point) as? NSButton
+            let rect=button.map {content.convert($0.bounds,from:$0)} ?? .zero
+            lights.append(["x":Double(rect.midX),"fromTop":Double(content.bounds.height-rect.midY),"size":[rect.width,rect.height],
+                           "enabled":button?.isEnabled == true, "systemAction":button?.action != nil && button?.action == window.standardWindowButton(kind)?.action,
+                           "oldPositionClear":!(frameView.hitTest(frameView.convert(NSPoint(x:16+CGFloat(i)*23,y:content.bounds.height-16),from:content)) is NSButton)])
+        }
+        facts["buttonFrames"]=content.subviews.compactMap { ($0 as? NSButton).map { b in ["frame":NSStringFromRect(b.frame),"hidden":b.isHidden] } }
+        facts["nativeSlotFrames"]=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].compactMap{window.standardWindowButton($0)}.map{ NSStringFromRect(content.convert($0.bounds,from:$0)) }
+        facts["nativeButtons"]=lights
         chrome.append(facts)
         try save("laptopSettings",chrome)
     }
@@ -107,6 +130,40 @@ import UniformTypeIdentifiers
     _ = try await js("document.querySelector('.design-tile a').click()")
     try await waitFor("rounded prototype") {try await js("return document.querySelector('.review-frame-host')?.style.clipPath.includes('round') === true") as? Bool == true}
     try save("roundedPreviewReady",true)
+    if !oldBuild {
+        // An occluded WKWebView suspends its rendering clock. Inspect the real
+        // CSS animation at three times in that case, and record which path ran.
+        let sampled=try await js("""
+            const e=document.querySelector('.review-canvas'), a=e.getAnimations().find(a=>a.animationName==='open-project');
+            if(!document.hidden || !a || window.qaNavigation.finished) return null;
+            a.pause();
+            const duration=a.effect.getTiming().duration;
+            const left=[0,duration/2,duration].map(t=>{a.currentTime=t;return e.getBoundingClientRect().left});
+            a.finish();
+            return {left,duration,easing:a.effect.getKeyframes()[0].easing};
+            """)
+        if let values=sampled as? [String:Any] {
+            try save("occludedWebKitMotion",values)
+            guard let left=values["left"] as? [Double], left.count==3, left[0]<left[1], left[1]<left[2],
+                  values["duration"] as? Double==100 else {throw failure("WebKit opening geometry")}
+        } else {
+            try await waitFor("completed project opening motion") { try await js("return window.qaNavigation.reduced || window.qaNavigation.finished") as? Bool == true }
+        }
+    }
+    let entry = try await js("return window.qaNavigation") as! [String:Any]
+    try save("projectNavigation",entry)
+    if !oldBuild {
+        guard (entry["samples"] as? Int ?? 0)>0, (entry["legacy"] as? [String])?.isEmpty == true else { throw failure("Legacy controls during project navigation") }
+        if entry["reduced"] as? Bool == false && results["occludedWebKitMotion"] == nil {
+            guard entry["finished"] as? Bool == true, abs((entry["duration"] as? Double ?? 0)-100)<1,
+                  let left=entry["left"] as? [Double], let first=left.min(), let last=left.last, first < last
+            else { throw failure("Project navigation motion missing") }
+        }
+        for facts in chrome {
+            guard let buttons=facts["nativeButtons"] as? [[String:Any]], buttons.count==3,
+                  buttons.enumerated().allSatisfy({ i,b in b["x"] as? Double == Double(38+i*20) && b["fromTop"] as? Double == 40 && b["enabled"] as? Bool == true && b["systemAction"] as? Bool == true && b["oldPositionClear"] as? Bool == true }) else { throw failure("Native button geometry or target") }
+        }
+    }
     _ = try await js("document.querySelector('.review-header .design-primary').click(); return true")
     let controls=try await js("""
       const size=e=>{if(!e)return [];const r=e.getBoundingClientRect();return [r.width,r.height]};
@@ -318,17 +375,29 @@ import UniformTypeIdentifiers
         guard let drag=content.hitTest(dragPoint), String(describing:type(of:drag))=="HeaderDragArea",
               content.hitTest(NSPoint(x:content.bounds.maxX-50,y:content.bounds.maxY-40)) !== drag
         else {throw failure("Title bar drag region overlaps editor actions")}
-        window.miniaturize(nil)
+        let minimise = content.hitTest(NSPoint(x:58,y:content.bounds.height-40)) as? NSButton
+        minimise?.performClick(nil)
         try await waitFor("minimise") { window.isMiniaturized }
         window.deminiaturize(nil)
         try await waitFor("reopen minimised window") { !window.isMiniaturized }
         window.makeKeyAndOrderFront(nil)
-        window.toggleFullScreen(nil)
+        let green = content.hitTest(NSPoint(x:78,y:content.bounds.height-40)) as? NSButton
+        let before=window.frame
+        green?.performClick(nil)
+        try await waitFor("green window button") { window.styleMask.contains(.fullScreen) || window.frame != before }
+        if !window.styleMask.contains(.fullScreen) {
+            // Respect the user's native green-button behaviour (zoom or full screen).
+            window.setFrame(before,display:true)
+            window.toggleFullScreen(nil)
+        }
         try await waitFor("full screen") { window.styleMask.contains(.fullScreen) }
         try await Task.sleep(for:.milliseconds(900))
         window.toggleFullScreen(nil)
         try await waitFor("return from full screen") { !window.styleMask.contains(.fullScreen) }
-        try save("windowLifecycle",["dragRegionHitTest":true,"minimiseAndReopen":true,"fullScreenRoundTrip":true])
+        try await waitFor("window controls after full screen") {
+            content.hitTest(NSPoint(x:38,y:content.bounds.height-40)) is NSButton && window.standardWindowButton(.closeButton)?.isEnabled == true
+        }
+        try save("windowLifecycle",["dragRegionHitTest":true,"minimiseAndReopen":true,"greenButtonAction":true,"fullScreenRoundTrip":true])
     }
     try save("conversationPhotosLoaded",4)
 }
