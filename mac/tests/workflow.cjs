@@ -10,7 +10,7 @@ const {createInterface} = require('node:readline');
 const [app, profile, mode='create'] = process.argv.slice(2);
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const seen = new Set();
-const page = label => '<!doctype html><meta charset="utf-8"><title>Dock</title><h1>'+label+'</h1><button onclick="this.textContent=\'Opened\'">Notes</button>';
+const page = label => '<!doctype html><meta charset="utf-8"><title>Dock</title><style>body{background:#ffcc00;margin:0}main{position:absolute;left:80px;top:100px;width:280px;height:180px;border-radius:22px;background:white}h1{margin:12px}</style><main data-dialogue-root><h1>'+label+'</h1><button onclick="this.textContent=\'Opened\'">Notes</button></main>';
 function changes(text) {
   if(text.includes('Break the preview')) return {'site/index.html':'<!doctype html><body></body>'};
   if(text.includes('Use the managed preview')) return {
@@ -79,7 +79,8 @@ async function main() {
     }
     const providers=(await api('/api/agent/providers')).providers;
     assert.ok(providers.some(p=>p.id==='mac-review'),'Native OMP discovered the disposable provider: '+JSON.stringify(providers.map(p=>p.id)));
-    if(mode==='create'){
+    const creating = mode === 'create' || mode === 'static';
+    if(creating){
       await api('/api/agent/login',{providerId:'mac-review'});
       await wait(async()=>(await api('/api/agent/providers')).providers.some(p=>p.id==='mac-review'&&p.authenticated),'provider connection');
       await api('/api/agent/model',{model:'mac-review/dock'},'PUT');
@@ -87,12 +88,17 @@ async function main() {
     const checked=await api('/api/agent/check',{});assert.ok(checked.status.ready,JSON.stringify(checked.status));
     assert.equal(checked.model,'mac-review/dock');
     const grid={enabled:true,color:'#557788',size:16,opacity:40};
-    if(mode==='create') assert.deepEqual(await api('/api/account/grid',grid,'PUT'),grid);
+    if(creating) assert.deepEqual(await api('/api/account/grid',grid,'PUT'),grid);
     assert.deepEqual(await api('/api/account/grid'),grid);
     const receipt=path.join(profile,'workflow-receipt.json');
-    if(mode!=='create'){
+    if(!creating){
       const original=JSON.parse(await fs.readFile(receipt,'utf8')),base='/api/design/projects/'+original.id;
       const reopened=(await api(base)).project;
+      if(mode==='verify-retest') {
+        const checks=JSON.parse(await fs.readFile(path.join(profile,'retest.json'),'utf8'));
+        assert.ok(checks.droppedAvatar);
+        assert.equal((await api('/api/auth/session')).user.avatarUrl,checks.droppedAvatar);
+      }
       assert.equal(reopened.latest,original.latest);assert.equal(reopened.history.length,original.count);
       assert.equal((await api(base+'/conversation')).requests.length,original.requests);
       console.log('Reopened '+actualVersion+' with model authentication, latest revision, history and conversation intact.');return;
@@ -113,6 +119,10 @@ async function main() {
       assert.notEqual(good.latest,previous,JSON.stringify(good.history.at(-1)));
     }
     assert.deepEqual([...seen].sort(),['area','arrow','selection']);
+    if(mode==='static'){
+      await fs.writeFile(receipt,JSON.stringify({id:project.id,latest:good.latest,count:good.history.length,requests:4}));
+      return;
+    }
     const failed=await edit('Break the preview');
     assert.equal(failed.latest,good.latest);assert.equal(failed.history.at(-1).state,'failed');
     await api(base+'/restore/'+good.latest,{});

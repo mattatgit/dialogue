@@ -56,6 +56,11 @@ import WebKit
                 if command["operation"] == "editor", page["path"] == "/projects.html" {
                     _ = try await view.evaluateJavaScript("document.querySelector('.design-tile a')?.click();true")
                 }
+                if command["operation"] == "retest" {
+                    try? FileManager.default.removeItem(at:commandFile)
+                    do { try await runMacRetest(view:view,origin:origin,support:support) }
+                    catch { try? String(describing:error).write(to:support.appendingPathComponent("retest-error.txt"),atomically:true,encoding:.utf8) }
+                }
                 if command["operation"] == "quit" { NSApp.terminate(nil);return }
                 if command["operation"] == "update" {
                     if page["path"] != "/settings.html" {

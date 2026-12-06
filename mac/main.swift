@@ -1,5 +1,6 @@
 import AppKit
 import WebKit
+import UniformTypeIdentifiers
 
 @MainActor
 final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
@@ -181,6 +182,28 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             (url.scheme == "http" && url.host?.hasSuffix(".preview.localhost") == true && url.port == origin?.port)
         decisionHandler(allowed ? .allow : .cancel)
     }
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        guard trusted(frame), let page = webView.url, isShell(page), !parameters.allowsDirectories,
+              window.attachedSheet == nil else { completionHandler(nil); return }
+        let panel = NSOpenPanel()
+        switch page.path {
+        case "/settings.html":
+            panel.allowedContentTypes = [.png, .jpeg, .webP]
+        case "/workspace.html":
+            let extensions = ["txt","md","json","csv","html","css","js","mjs","ts","tsx","jsx","yaml","yml","svg","png","jpg","jpeg","webp"]
+            panel.allowedContentTypes = extensions.compactMap { UTType(filenameExtension:$0) }
+        default:
+            completionHandler(nil); return
+        }
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = page.path == "/workspace.html" && parameters.allowsMultipleSelection
+        panel.beginSheetModal(for:window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+
     func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,
                  for action:WKNavigationAction,windowFeatures:WKWindowFeatures) -> WKWebView? {
         if action.targetFrame == nil, trusted(action.sourceFrame), let url=action.request.url,

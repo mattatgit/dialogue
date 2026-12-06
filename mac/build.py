@@ -115,7 +115,7 @@ def build(args):
         sources=[ROOT/"mac/main.swift",ROOT/"mac/Updater.swift"]
         flags=[]
         if args.acceptance:
-            flags=["-D","DIALOGUE_ACCEPTANCE"]; sources.append(ROOT/"mac/tests/Acceptance.swift")
+            flags=["-D","DIALOGUE_ACCEPTANCE"]; sources.extend([ROOT/"mac/tests/Acceptance.swift",ROOT/"mac/tests/Retest.swift"])
         run("/usr/bin/xcrun","swiftc","-O","-target","arm64-apple-macos26.0","-module-cache-path",cache/"swift-modules","-F",frameworks,
             "-Xlinker","-rpath","-Xlinker","@executable_path/../Frameworks",*flags,*sources,"-o",executable)
         sign_bundle(app,args.identity)

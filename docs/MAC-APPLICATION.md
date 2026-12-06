@@ -63,6 +63,8 @@ Stage 3 acceptance ran on an Apple M4 Pro Mac mini with macOS 26.5. The package 
 
 The installed-window test exposed a transport restriction that the standalone WebKit harness and Chromium did not reproduce. The bundle now permits HTTP for the generated subdomains of `preview.localhost`. External provider pages still require HTTPS. An earlier candidate also demonstrated that deferred AppKit termination could strand a window after the backend had exited. Quit now drains the backend in the normal run loop and requests termination again after completion. The portability audit caught Git looking for helpers at the filesystem root; the bundled Git entry point now resolves both helpers and templates relative to itself. The packaged worker interpreter disables bytecode caching to preserve the signed app contents. The Mac backend checks model readiness on sign-in, explicit check or edit; opening an existing project no longer competes with an automatic model probe for the installation worker slot.
 
+For the subsequent MacBook findings, V2.0.1 fixes, test coverage and retest steps, see the [MacBook retest](MACBOOK-RETEST.md).
+
 ## Release and next decision
 
 Internal DMG SHA-256: `db404b076776d022af3bf7efc05fc4aec9acfc4463146859ebebcccb4808bb12` (400,405,160 bytes). Keep the installer and evidence together. The update test uses a disposable profile and preserves the application signature after workload execution. The final installed workflow also checks that the saved managed preview opens while its provider is offline.

@@ -10,6 +10,11 @@ const TOOL_LABELS = Object.freeze({
 });
 const NO_SUMMARY = 'The agent finished without a shareable summary.';
 
+export function publicWorkingLabel(text) {
+  return text === 'Working on your request' || text === 'Working on the request' ||
+    Object.values(TOOL_LABELS).includes(text) ? text : null;
+}
+
 export function toolLabel(name) {
   return TOOL_LABELS[name] || 'Working on the request';
 }

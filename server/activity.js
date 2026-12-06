@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises');
+const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require('node:fs').constants;
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 
@@ -8,10 +9,11 @@ function activityPath(root, workspaceId) {
 
 async function readActivity(file) {
   try {
-    const handle = await fs.open(file, 'r');
+    const handle = await fs.open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     let raw;
     try {
-      if ((await handle.stat()).size > 4096) return null;
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > 4096) return null;
       const buffer = Buffer.alloc(4097);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
       if (bytesRead > 4096) return null;
@@ -24,7 +26,7 @@ async function readActivity(file) {
         typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) return null;
     return { state: value.state, text: value.text, updatedAt: value.updatedAt };
   } catch (error) {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
+    if (['ENOENT','ELOOP','EACCES'].includes(error.code) || error instanceof SyntaxError) return null;
     throw error;
   }
 }

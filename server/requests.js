@@ -251,6 +251,21 @@ class WorkspaceRequests extends EventEmitter {
     }
   }
 
+  async conversationRecords(id) {
+    const run = this.active.get(id);
+    let detail;
+    if (run?.child && !run.interrupted) {
+      const { publicWorkingLabel } = await import('../omp/activity.js');
+      const activity = await readActivity(path.join(this.activityRoot, run.requestId + '.json'));
+      if (activity?.state === 'working') detail = publicWorkingLabel(activity.text);
+    }
+    const records = this.list(id);
+    const current = records.find(r => r.id === run?.requestId);
+    if (detail && current?.status === 'running' && !current.finishedAt && !run.interrupted)
+      current.workingDetail = detail;
+    return records;
+  }
+
   list(id) {
     return structuredClone(this.records.get(id) || []);
   }
@@ -298,6 +313,7 @@ class WorkspaceRequests extends EventEmitter {
       throw error;
     }
     const requestId = randomUUID();
+    run.requestId = requestId;
     let beforeTree;
     try {
       await this.stageFigma(fields, run, requestId, workspace.id);

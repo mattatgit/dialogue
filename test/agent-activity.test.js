@@ -11,7 +11,9 @@ async function extension() {
 }
 
 test('agent activity shares only a one-line final assistant answer, never tool output, reasoning, or credentials', async () => {
-  const { finalSentence, toolLabel } = await extension();
+  const { finalSentence, toolLabel, publicWorkingLabel } = await extension();
+  assert.equal(publicWorkingLabel(toolLabel('write')), 'Writing project files');
+  assert.equal(publicWorkingLabel('private fixture content'), null);
   const secret = 'sk-test-abcdefghijklmnopqrstuvwxyz1234567890';
   const messages = [
     { role: 'toolResult', content: [{ type: 'text', text: `Tool output: ${secret}` }] },

@@ -186,6 +186,8 @@ test(
         ),
       'running worker'
     );
+    for (const phase of ['Reading project files','Editing project files'])
+      await wait(() => evaluate('document.querySelector(".conversation-messages").innerText.includes('+JSON.stringify(phase)+')'),phase);
     await click('[data-stop-request]');
     await wait(() => visible('.design-retry'), 'cancelled request');
     await click('.design-retry');
@@ -198,7 +200,11 @@ test(
     assert.equal(records[1].anchor.type, 'area');
     await click('.design-history-button');
     await shot('history');
-    await click('.design-history footer button');
+    assert.equal(await visible('.conversation-messages'), false);
+    assert.equal(await visible('dialog[open]'), false);
+    assert.equal(await visible('.design-history [data-action="view"]'), true);
+    await click('.design-history-back');
+    await wait(() => visible('.conversation-messages'), 'return from History');
     await click('.review-header .design-primary');
     await menuItem('Duplicate');
     await wait(() => visible('.design-editor-notice button'), 'editor duplicate trust');

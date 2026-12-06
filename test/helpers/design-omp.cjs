@@ -19,6 +19,11 @@ const request = match ? JSON.parse(match[1]) : 'Create a prototype';
 async function main() {
   if (/wait for cancellation/i.test(request) && !fs.existsSync('retry-marker')) {
     fs.writeFileSync('retry-marker', 'retry');
+    fs.mkdirSync(require('node:path').dirname(process.env.DIALOGUE_ACTIVITY_FILE), {recursive:true});
+    const activity = text => fs.writeFileSync(process.env.DIALOGUE_ACTIVITY_FILE,
+      JSON.stringify({state:'working',text,updatedAt:new Date().toISOString()}));
+    activity('Reading project files');
+    setTimeout(() => activity('Editing project files'), 4200);
     await new Promise((resolve) => setTimeout(resolve, 60000));
   }
   const label = /blue/i.test(request)

@@ -403,7 +403,7 @@ addEventListener('dialogue:workspace', async event => {
     $('[data-viewing-build-label]').textContent = `Viewing build ${active.ref.slice(0,7)}`;
     $('[data-viewing-build]').hidden = false;
   }
-  origin = { x: 0, y: 0 }; rootRadius = {};
+  if (!localDesign) { origin = { x: 0, y: 0 }; rootRadius = {}; }
   setMode(!active.terminal || params.get('mode') === 'test' ? 'test' : 'comment', false);
   if (localDesign && active.terminal) {
     Promise.all([json('/api/agent'),json('/api/agent/models')]).then(([state,catalogue])=>{
@@ -414,6 +414,7 @@ addEventListener('dialogue:workspace', async event => {
     }).catch(()=>{});
   } else if(!localDesign) fetch('/api/agent', { cache: 'no-store' }).then(r => r.json()).then(r => { const id = r.model?.split('/').at(-1) || 'AI model'; const label = id.replace(/^gpt-([0-9.]+)-(.+)$/, (_,version,name) => `ChatGPT ${version} ${name.split('-').map(w=>w[0].toUpperCase()+w.slice(1)).join(' ')}`); $('[data-conversation-model]').textContent = label; $('[data-conversation-model]').title = r.model || label; }).catch(() => {});
   updateGeometry();
+  if (localDesign && channel && frame.src.startsWith('http')) sendBridge({ type:'measure' });
   try { await refreshActivity(); } catch (error) { toast(`Could not load activity: ${error.message}`); }
 });
 addEventListener('dialogue:design-refresh',()=>refreshActivity().catch(e=>toast(e.message)));
@@ -439,6 +440,7 @@ addEventListener('dialogue:change', event => {
 });
 addEventListener('dialogue:channel', event => {
   channel = event.detail;
+  if (localDesign) { origin = { x: 0, y: 0 }; rootRadius = {}; updateGeometry(); }
   bridgeReady = false;
   $('[data-tool="selection"]').disabled = true;
   if (tool === 'selection') setTool('area');

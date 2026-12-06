@@ -35,7 +35,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
         if (b.owner === who.user.id) await design.recoverOwnerDraft(b);
         return json({ project: design.view(await design.record(id, who), who) });
       }
-      if (op === 'conversation') return json({ requests: design.conversation(b) });
+      if (op === 'conversation') return json({ requests: await design.conversation(b) });
       if (op === 'attachment' || op === 'image') {
         const file = await design.requests.attachment(b.workspaceId, revision, Number(index));
         if (op === 'image') {

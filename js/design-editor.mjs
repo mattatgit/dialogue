@@ -15,6 +15,8 @@ let project,
   channel = '',
   timer,
   checking = false,
+  previewSequence = 0,
+  inHistory = false,
   renewAt = 0;
 const fire = (name, detail) => dispatchEvent(new CustomEvent('dialogue:' + name, { detail }));
 document.body.classList.add('design-editor');
@@ -30,7 +32,10 @@ const title = node('strong'),
   });
 for (let i = 0; i < 3; i++)
   history.append(node('img', { src: '/assets/design-v2/history-row.svg', alt: '' }));
-rail.prepend(node('header', { className: 'design-chat-head' }, title, history));
+const back = node('button', {type:'button', className:'design-history-back', textContent:'Back to conversation', hidden:true});
+const historyTitle = node('strong', {textContent:'History', hidden:true});
+const historyPane = node('section', {className:'design-history', ariaLabel:'Project checkpoints', hidden:true});
+rail.prepend(node('header', { className: 'design-chat-head' }, title, historyTitle, history, back),historyPane);
 const info = node('div', { className: 'design-editor-notice', role: 'status' });
 rail.insertBefore(info, rail.querySelector('.conversation-messages'));
 const sendIcon = $('[data-comment-form] .composer-send img');
@@ -60,10 +65,10 @@ const share = node('button', {
 share.setAttribute('aria-haspopup', 'menu');
 $('.review-header').append(share);
 function initMode() {
-  const editable = project.owner && project.trusted && !inspecting;
+  const editable = project.owner && project.trusted && !inHistory && !inspecting;
   $('[data-comment-form]').hidden = !editable;
-  switcher.hidden = !project.owner || !project.trusted || !!inspecting;
-  history.hidden = !project.owner;
+  switcher.hidden = !project.owner || !project.trusted || inHistory || !!inspecting;
+  history.hidden = !project.owner || inHistory;
   share.textContent = project.owner ? 'Share ﹀' : 'Duplicate';
   share.disabled = !project.owner && !project.canDuplicate;
   share.onclick = () =>
@@ -106,7 +111,9 @@ window.DialogueWorkspace = {
   }
 };
 async function preview(force = false) {
+  const sequence = ++previewSequence;
   const result = await api(base + '/preview' + (inspecting ? '/' + inspecting : ''));
+  if (sequence !== previewSequence) return;
   if (result.url) {
     frame.dataset.managed = String(!!result.managed);
     state.hidden = true;
@@ -127,19 +134,6 @@ async function preview(force = false) {
 }
 function notices() {
   info.replaceChildren();
-  if (inspecting) {
-    const close = node('button', {
-      textContent: 'Return to current',
-      onclick: async () => {
-        inspecting = null;
-        initMode();
-        await preview();
-        notices();
-      }
-    });
-    info.append('Viewing a checkpoint ', close);
-    return;
-  }
   if (project.owner && !project.trusted) {
     info.append(
       'This copy needs your trust to run on this Mac. ',
@@ -167,65 +161,87 @@ function notices() {
       'Draft saved. ' + (project.latest ? 'Showing the last working preview. ' : '') + (last.error || '');
   else if (last?.state === 'checking') info.textContent = 'Draft saved. Checking the preview…';
 }
-history.onclick = () => {
-  const dialog = node('dialog', { className: 'design-dialog design-history' }),
-    list = node('div');
-  dialog.append(
-    node('h1', { textContent: 'History' }),
-    list,
-    node('footer', {}, node('button', { textContent: 'Done', onclick: () => dialog.close() }))
-  );
-  for (const r of [...project.history].reverse()) {
-    const inspect = node('button', {
-      textContent: 'View',
-      disabled: !r.browserOutput,
-      onclick: async () => {
-        dialog.close();
-        inspecting = r.id;
-        initMode();
-        await preview(true);
-        notices();
-      }
-    });
-    const restore = node('button', {
-      textContent: 'Restore',
-      onclick: async () => {
-        if (
-          !(await confirmAction(
-            'Restore this checkpoint?',
-            'Your later checkpoints will stay in History.',
-            'Restore'
-          ))
-        )
-          return;
-        restore.disabled = true;
-        try {
-          await api(base + '/restore/' + r.id, {});
-          dialog.close();
-          inspecting = null;
-          await refresh(true);
-        } catch (e) {
-          message(e.message);
-          restore.disabled = false;
-        }
-      }
-    });
-    list.append(
-      node(
-        'section',
-        {},
-        node('strong', { textContent: r.label }),
-        node('small', { textContent: new Date(r.at).toLocaleString() + ' · ' + r.state }),
-        inspect,
-        restore
-      )
-    );
+let historyKey = '', previousMode = 'comment';
+function toggleHistory(open) {
+  if (open) previousMode = document.body.dataset.mode;
+  inHistory = open;
+  rail.dataset.pane = open ? 'history' : 'conversation';
+  title.hidden = open;
+  historyTitle.hidden = !open;
+  back.hidden = !open;
+  historyPane.hidden = !open;
+  if (!open) inspecting = null;
+  initMode();
+  renderCheckpoints();
+  if (open) back.focus();
+  else {
+    if (previousMode === 'test') $('[data-mode-button=test]').click();
+    history.focus();
   }
-  if (!project.history.length) list.textContent = 'Checkpoints appear here after your first change.';
-  dialog.onclose = () => dialog.remove();
-  document.body.append(dialog);
-  dialog.showModal();
-};
+}
+async function returnToConversation() {
+  const previous = inspecting;
+  inspecting = null;
+  try {
+    await preview();
+  } catch (error) {
+    inspecting = previous;
+    renderCheckpoints();
+    throw error;
+  }
+  if (inspecting === null) {
+    toggleHistory(false);
+    notices();
+  }
+}
+back.onclick = () => returnToConversation().catch(e => message(e.message));
+history.onclick = () => toggleHistory(true);
+function renderCheckpoints() {
+  if (!inHistory) return;
+  const rows = [...project.history].reverse();
+  const key = JSON.stringify([inspecting, project.latest, rows.map(r => [r.id,r.state,r.browserOutput,r.label])]);
+  if (key === historyKey) return;
+  historyKey = key;
+  const focused = document.activeElement?.closest('[data-checkpoint]')?.dataset.checkpoint;
+  const action = document.activeElement?.dataset.action;
+  const list = document.createDocumentFragment();
+  if (rows.length) list.append(node('small',{textContent:'Newest first'}));
+  for (const r of rows) {
+    const current = project.latest === r.id;
+    const viewing = inspecting === r.id;
+    const inspect = node('button', {type:'button', textContent:viewing ? 'Viewing' : 'View', disabled:!r.browserOutput || viewing,
+      onclick:async () => {
+        inspecting = r.id;
+        renderCheckpoints();
+        try { await preview(); }
+        catch (e) { message(e.message); }
+      }
+    });
+    inspect.dataset.action = 'view';
+    const restore = node('button', {type:'button', textContent:'Restore', onclick:async () => {
+      if (!await confirmAction('Restore this checkpoint?', 'Your later checkpoints will stay in History.', 'Restore')) return;
+      restore.disabled = true;
+      try {
+        await api(base + '/restore/' + r.id, {});
+        await returnToConversation();
+        await refresh(true);
+      } catch (e) {message(e.message); restore.disabled = false;}
+    }});
+    restore.dataset.action = 'restore';
+    const row = node('section', {tabIndex:-1}, node('strong',{textContent:r.label}),
+      node('small',{textContent:[new Date(r.at).toLocaleString(),r.state,current && 'Current preview',viewing && 'Viewing'].filter(Boolean).join(' · ')}),
+      node('div',{className:'design-checkpoint-actions'},inspect,restore));
+    row.dataset.checkpoint = r.id;
+    if (viewing) row.setAttribute('aria-current','true');
+    list.append(row);
+  }
+  if (!rows.length) list.append('Checkpoints appear here after your first change.');
+  historyPane.replaceChildren(list);
+  if (focused) {
+    const row = [...historyPane.querySelectorAll('[data-checkpoint]')].find(el => el.dataset.checkpoint === focused);
+    (row?.querySelector('[data-action="'+action+'"]:not(:disabled)') || row)?.focus({preventScroll:true});
+  }
+}
 async function refresh(force = false) {
   if (checking) return;
   checking = true;
@@ -238,6 +254,7 @@ async function refresh(force = false) {
     if (!previous || previous.latest !== project.latest || force || (renewAt && Date.now() >= renewAt))
       await preview();
     notices();
+    renderCheckpoints();
     fire('design-refresh');
   } finally {
     checking = false;

@@ -7,7 +7,7 @@ const assert=require('node:assert/strict');
 const {execFile}=require('node:child_process');
 const exec=require('node:util').promisify(execFile);
 const {once}=require('node:events');
-const [dir,profile,older,newer,keyDir,signer] = process.argv.slice(2);
+const [dir,profile,older,newer,keyDir,signer,targetBuild='20001'] = process.argv.slice(2);
 const origin='http://127.0.0.1:46333/';
 const installed=path.join(dir,'Applications','Dialogue.app');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -42,7 +42,7 @@ async function main() {
   await fs.mkdir(dir,{recursive:false,mode:0o700});
   await fs.mkdir(path.dirname(installed));
   await stage(older,installed);
-  await exec(process.execPath,[path.resolve(__dirname,'../review-feed.cjs'),'publish',keyDir,signer,newer,feed,'2.0.1','20001',origin+'appcast.xml']);
+  await exec(process.execPath,[path.resolve(__dirname,'../review-feed.cjs'),'publish',keyDir,signer,newer,feed,'2.0.1',targetBuild,origin+'appcast.xml']);
   const xml=await fs.readFile(path.join(feed,'appcast.xml'),'utf8');
   const signature=xml.match(/sparkle:edSignature="([^"]+)"/)[1];
   await assert.rejects(exec(signer,['--ed-key-file',path.join(keyDir,'ed25519.seed'),'--verify',older,signature]));

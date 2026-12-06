@@ -264,8 +264,8 @@ class LocalDesign {
       })
     };
   }
-  conversation(b) {
-    return this.requests.list(b.workspaceId).map((r) => ({
+  async conversation(b) {
+    return (await this.requests.conversationRecords(b.workspaceId)).map((r) => ({
       id: r.id,
       feedback: r.displayFeedback || r.feedback,
       reply: r.reply,
