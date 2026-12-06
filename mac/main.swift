@@ -30,12 +30,25 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var startupTimeout: Timer?
     private let bundle = Bundle.main
     private var version: String { bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as! String }
+    #if DIALOGUE_WORKSPACE_PILOT
+    private var workspaceLogin: WorkspaceSignIn?
+    private var workspaceAccount: WorkspaceAccount?
+    private var pendingInvitation: String?
+    private var signingIn = false
+    #endif
     private var support: URL {
+        #if DIALOGUE_WORKSPACE_PILOT
+        let base = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("Dialogue Workspace Pilot",isDirectory:true)
+        if let account = workspaceAccount { return base.appendingPathComponent(account.id,isDirectory:true) }
+        return base
+        #else
         #if DIALOGUE_ACCEPTANCE
         if let dir = bundle.object(forInfoDictionaryKey:"DialogueAcceptanceRoot") as? String { return URL(fileURLWithPath:dir,isDirectory:true) }
         #endif
         return FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
             .appendingPathComponent(bundle.object(forInfoDictionaryKey:"DialogueProfileName") as! String,isDirectory:true)
+        #endif
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -94,6 +107,15 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         positionWindowButtons()
         NSApp.activate(ignoringOtherApps:true)
+        #if DIALOGUE_WORKSPACE_PILOT
+        workspaceLogin = WorkspaceSignIn(window)
+        openPilotWorkspace()
+        #else
+        startLocalApplication()
+        #endif
+    }
+
+    private func startLocalApplication() {
         do {
             try FileManager.default.createDirectory(at:support,withIntermediateDirectories:true,
                                                     attributes:[.posixPermissions:0o700])
@@ -103,6 +125,48 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             try startBackend()
         } catch { showFailure(error.localizedDescription) }
     }
+
+    #if DIALOGUE_WORKSPACE_PILOT
+    @objc private func openPilotWorkspace() {
+        guard let login=workspaceLogin, !signingIn else {return}
+        signingIn=true
+        Task {
+            defer {signingIn=false}
+            do {
+                let invitation=pendingInvitation
+                pendingInvitation=nil
+                let account: WorkspaceAccount
+                if invitation == nil, let existing=try await login.existing() { account=existing }
+                else {account=try await login.signIn(invitation:invitation,expectedUser:workspaceAccount?.id)}
+                if workspaceAccount == nil {
+                    workspaceAccount=account
+                    startLocalApplication()
+                }
+                if pendingInvitation != nil {DispatchQueue.main.async { self.openPilotWorkspace() }}
+            } catch {
+                showFailure(error.localizedDescription+" You can retry from the Workspace menu.")
+            }
+        }
+    }
+    @objc private func managePilotWorkspace() { NSWorkspace.shared.open(WorkspaceSignIn.origin) }
+    @objc private func signOutPilotWorkspace() {
+        guard let login=workspaceLogin else {return}
+        Task {
+            do {try await login.signOut();NSApp.terminate(nil)}
+            catch {showFailure(error.localizedDescription)}
+        }
+    }
+
+    func application(_ application: NSApplication, continue activity: NSUserActivity,
+                     restorationHandler: @escaping ([NSUserActivityRestoring]) -> Void) -> Bool {
+        guard activity.activityType==NSUserActivityTypeBrowsingWeb, let url=activity.webpageURL,
+              url.scheme=="https",url.host==WorkspaceSignIn.host,url.port==nil,url.user==nil,url.password==nil,
+              url.path=="/invite",let value=url.fragment,value.range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil else {return false}
+        pendingInvitation=value
+        openPilotWorkspace()
+        return true
+    }
+    #endif
 
     // Keep all three original buttons in AppKit's title bar. It owns their shared
     // rollover, accessibility roles and the green button's window-management menu.
@@ -166,6 +230,13 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         for (name, action, key) in [("Undo","undo:","z"),("Cut","cut:","x"),("Copy","copy:","c"),("Paste","paste:","v"),("Select All","selectAll:","a")] {
             edits.addItem(withTitle:name,action:Selector(action),keyEquivalent:key)
         }
+        #if DIALOGUE_WORKSPACE_PILOT
+        let workspaceItem=NSMenuItem();bar.addItem(workspaceItem)
+        let workspaceMenu=NSMenu(title:"Workspace");workspaceItem.submenu=workspaceMenu
+        for (label,selector) in [("Connect this Mac",#selector(openPilotWorkspace)),("Manage workspace",#selector(managePilotWorkspace)),("Sign out and quit",#selector(signOutPilotWorkspace))] {
+            workspaceMenu.addItem(withTitle:label,action:selector,keyEquivalent:"").target=self
+        }
+        #endif
         NSApp.mainMenu = bar
     }
 
@@ -183,6 +254,10 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let child = Process()
         child.executableURL = resources.appendingPathComponent("Runtime/node/bin/node")
         child.arguments = [app.appendingPathComponent("mac/backend.cjs").path,support.path,version,NSFullUserName()]
+        #if DIALOGUE_WORKSPACE_PILOT
+        guard let account=workspaceAccount else {throw NSError(domain:"DialogueWorkspace",code:1)}
+        child.arguments = [app.appendingPathComponent("mac/backend.cjs").path,support.path,version,account.name]
+        #endif
         child.environment = ["PATH":"/usr/bin:/bin","HOME":support.appendingPathComponent("home").path,
                              "LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
         child.currentDirectoryURL = app
@@ -234,7 +309,9 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         view.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self] in
             self?.view.load(URLRequest(url:url.appendingPathComponent("projects.html")))
         }
+        #if !DIALOGUE_WORKSPACE_PILOT
         updater.start()
+        #endif
     }
 
     private func jsString(_ s: String) -> String {
@@ -261,7 +338,9 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard let url = action.request.url else {decisionHandler(.cancel);return}
         if url.scheme == "dialogue-app" {
             if trusted(action.sourceFrame), action.targetFrame?.isMainFrame == true, url.absoluteString == "dialogue-app://update" {
+                #if !DIALOGUE_WORKSPACE_PILOT
                 updater.action()
+                #endif
             }
             decisionHandler(.cancel); return
         }

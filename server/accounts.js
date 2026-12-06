@@ -223,45 +223,31 @@ class Accounts {
   keys(id) { return this.db.prepare('SELECT id,name,created_at FROM passkeys WHERE user_id=? ORDER BY created_at').all(id); }
   async registrationOptions(identity) {
     this.requireFresh(identity);
-    const { generateRegistrationOptions } = await import('@simplewebauthn/server');
-    const options = await generateRegistrationOptions({ rpName: 'Dialogue', rpID: this.config.rpID,
-      userName: identity.user.email, userDisplayName: identity.user.name, userID: Buffer.from(identity.user.id),
-      supportedAlgorithmIDs: [-7, -257],
-      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-      excludeCredentials: this.keys(identity.user.id).map(k => ({ id: k.id })) });
+    const options = await require('./passkey-ceremony').registration(this.config,
+      { ...identity.user, username: identity.user.email }, this.keys(identity.user.id));
     return { options, challengeId: this.challenge('register', options.challenge, identity.user.id, identity.session.hash) };
   }
   async register(identity, { challengeId, credential, name }) {
     this.requireFresh(identity);
     const challenge = this.takeChallenge(challengeId, 'register', identity.session.hash);
     if (challenge.user_id !== identity.user.id) throw new AccountError(400, 'Invalid passkey registration.');
-    const { verifyRegistrationResponse } = await import('@simplewebauthn/server');
-    let result;
-    try { result = await verifyRegistrationResponse({ response: credential, expectedChallenge: challenge.value, expectedOrigin: this.config.origin, expectedRPID: this.config.rpID, requireUserVerification: true, supportedAlgorithmIDs: [-7, -257] }); }
-    catch { throw new AccountError(400, 'The passkey could not be verified. Please try again.'); }
-    if (!result.verified || !this.member(identity.user.id)) throw new AccountError(400, 'The passkey could not be verified.');
+    const { credential: key } = await require('./passkey-ceremony').verifyRegistration(this.config, challenge.value, credential);
+    if (!this.member(identity.user.id)) throw new AccountError(400, 'The passkey could not be verified.');
     this.requireFresh(identity);
-    const key = result.registrationInfo.credential;
     try { this.db.prepare('INSERT INTO passkeys VALUES (?,?,?,?,?,?,?)').run(key.id, identity.user.id, Buffer.from(key.publicKey), key.counter, JSON.stringify(key.transports || []), String(name || 'Passkey').trim().slice(0, 80) || 'Passkey', this.clock()); }
     catch { throw new AccountError(409, 'This passkey has already been added.'); }
   }
   async authenticationOptions(address) {
     this.rate(`passkey:${address}`, 30);
-    const { generateAuthenticationOptions } = await import('@simplewebauthn/server');
-    const options = await generateAuthenticationOptions({ rpID: this.config.rpID, userVerification: 'required' });
+    const options = await require('./passkey-ceremony').authentication(this.config);
     return { options, challengeId: this.challenge('authenticate', options.challenge) };
   }
   async authenticate({ challengeId, credential }) {
     const challenge = this.takeChallenge(challengeId, 'authenticate');
     const key = this.db.prepare('SELECT * FROM passkeys WHERE id=?').get(String(credential?.id || ''));
     if (!key || !this.member(key.user_id)?.verified) throw new AccountError(400, 'This passkey could not sign in.');
-    const { verifyAuthenticationResponse } = await import('@simplewebauthn/server');
-    let result;
-    try { result = await verifyAuthenticationResponse({ response: credential, expectedChallenge: challenge.value, expectedOrigin: this.config.origin, expectedRPID: this.config.rpID,
-      credential: { id: key.id, publicKey: new Uint8Array(key.public_key), counter: key.counter, transports: JSON.parse(key.transports) }, requireUserVerification: true }); }
-    catch { throw new AccountError(400, 'This passkey could not sign in.'); }
-    if (!result.verified) throw new AccountError(400, 'This passkey could not sign in.');
-    this.db.prepare('UPDATE passkeys SET counter=? WHERE id=?').run(result.authenticationInfo.newCounter, key.id);
+    const result = await require('./passkey-ceremony').verifyAuthentication(this.config, challenge.value, credential, key);
+    this.db.prepare('UPDATE passkeys SET counter=? WHERE id=?').run(result.newCounter, key.id);
     return this.createSession(key.user_id);
   }
   removeKey(identity, id) {

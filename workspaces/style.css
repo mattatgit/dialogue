@@ -1,0 +1,41 @@
+@font-face{font-family:InterTight;src:url('/assets/InterTight.woff2') format('woff2');font-weight:100 900;font-display:swap}
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px;font:500 12px InterTight,system-ui,sans-serif;color:#171717;background:#f8f8f8}
+.card{width:min(408px,100%);background:white;border-radius:16px;padding:16px 24px;box-shadow:0 0 25px rgb(0 0 0 / 10%)}
+h1{margin:0;font-size:16px;line-height:36px;font-weight:600}
+h2{margin:20px 0 8px;font-size:14px}
+.welcome{text-align:center;padding:32px 0 16px}
+.welcome h1{font-size:24px;margin-top:12px}
+.welcome p,small{color:#697169}
+.welcome p{margin:0 0 14px}
+.choice,.info,.linkrow{display:flex;align-items:center;gap:16px;width:100%;padding:12px 16px;min-height:64px;background:#f8f8f8;border-radius:12px;text-align:left}
+.choice+.choice{margin-top:15px}
+.icon{display:grid;place-items:center;flex:none;width:32px;height:32px;background:white;border-radius:4px}
+.icon img{display:block}
+.arrow{margin-left:auto}
+.copy{flex:1;min-width:0}
+.copy strong,.copy small{display:block}
+.copy strong{font-weight:600}
+.copy small{font-weight:500;margin-top:3px;font-size:11px}
+button,input,a{font:inherit;color:inherit}
+button,.action{border:0;border-radius:8px;cursor:pointer;font-weight:600;min-height:32px;padding:0 12px;background:#f4f4f4;text-decoration:none}
+button:hover,button:focus-visible,.action:hover,.action:focus-visible{background:#eaeaea;outline:0}
+button:disabled{cursor:wait;opacity:.65}
+.primary{background:#171717;color:white}
+.primary:hover,.primary:focus-visible{background:#393939}
+.secondary{background:transparent;color:#656965}
+footer{margin-top:22px;padding-top:15px;border-top:1px solid transparent;border-image:url(/assets/Line.svg) 1;display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+footer.welcome-actions{justify-content:center}
+.welcome-actions button{font-weight:500}
+.form{border-top:1px solid transparent;border-image:url(/assets/Line323553.svg) 1;margin-top:12px;padding-top:16px;display:grid;gap:18px}
+label{display:grid;gap:6px;font-size:11px}
+input{background:#f8f8f8;width:100%;min-width:0;height:40px;border:0;border-radius:12px;padding:0 16px;outline:0;font-size:12px}
+.linkrow input{padding:0;font-weight:600}
+p{line-height:1.5}
+#notice:empty{display:none}
+#notice{color:#8c3a10}
+.management{display:grid;gap:10px}
+.member{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:34px;flex-wrap:wrap}
+.avatar{width:40px;height:40px;border-radius:10px;object-fit:cover}
+.spare{margin-bottom:12px}
+@media(max-width:430px){body{padding:12px}.card{padding:16px}}

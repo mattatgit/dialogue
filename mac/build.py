@@ -63,14 +63,39 @@ def build_icon(chromium, work, resources):
                 run("/usr/bin/sips", "-z", pixels, pixels, master, "--out", target, stdout=subprocess.DEVNULL)
     run("/usr/bin/iconutil", "-c", "icns", iconset, "-o", resources / "Dialogue.icns")
 
+PILOT_ID = "studio.idealogue.Dialogue.WorkspacePilot"
+PILOT_DOMAINS = ["applinks:workspace-test.idealogue.studio", "webcredentials:workspace-test.idealogue.studio"]
+
+def workspace_entitlements(profile_path):
+    profile = plistlib.loads(subprocess.check_output(["/usr/bin/security","cms","-D","-i",str(profile_path)]))
+    import datetime
+    if profile["ExpirationDate"] <= datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None):
+        raise ValueError("The workspace pilot provisioning profile expired.")
+    ent = profile["Entitlements"]
+    app_id = ent.get("com.apple.application-identifier")
+    team = ent.get("com.apple.developer.team-identifier")
+    prefixes = profile.get("ApplicationIdentifierPrefix", [])
+    if not team or app_id not in [prefix+"."+PILOT_ID for prefix in prefixes]:
+        raise ValueError("Use a Mac provisioning profile for the exact workspace pilot App ID.")
+    allowed = ent.get("com.apple.developer.associated-domains", [])
+    if "*" not in allowed and not all(domain in allowed for domain in PILOT_DOMAINS):
+        raise ValueError("Enable Associated Domains on the workspace pilot App ID.")
+    return {"com.apple.application-identifier":app_id,"com.apple.developer.team-identifier":team,
+            "com.apple.developer.associated-domains":PILOT_DOMAINS,
+            "keychain-access-groups":[app_id]}
+
 def build(args):
     version=args.version
     if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version): raise ValueError("Use three numeric version components")
-    if bool(args.identity) != bool(args.notary_profile):
+    pilot = args.workspace_profile is not None
+    if pilot and (not args.identity or args.notary_profile or args.acceptance):
+        raise ValueError("Supply the pilot Apple Development signing identity and a separate Mac provisioning profile.")
+    pilot_ent = workspace_entitlements(args.workspace_profile) if pilot else None
+    if not pilot and bool(args.identity) != bool(args.notary_profile):
         raise ValueError("A distribution build requires both Developer ID and the notary keychain profile. Omit both for an internal build.")
     if args.build < 1 or len(base64.b64decode(args.public_key,validate=True))!=32: raise ValueError("Invalid build number or update public key")
     feed=urlparse(args.feed)
-    if feed.scheme!="https" and not (not args.identity and feed.scheme=="http" and feed.hostname=="127.0.0.1"):
+    if feed.scheme!="https" and not ((not args.identity or pilot) and feed.scheme=="http" and feed.hostname=="127.0.0.1"):
         raise ValueError("A signed release needs an HTTPS update feed; internal tests may use 127.0.0.1")
     cache=args.cache.resolve()
     cache.mkdir(parents=True,exist_ok=True)
@@ -80,13 +105,16 @@ def build(args):
     internal=not bool(args.identity)
     name="Dialogue"
     tag="Internal" if internal else "Release"
+    if pilot:
+        name="Dialogue Workspace Pilot"
+        tag="WorkspacePilot"
     if args.acceptance: tag="Acceptance"
     if args.acceptance and not internal: raise ValueError("The acceptance harness is only available for an ad-hoc candidate")
     image=out/f"Dialogue-{version}-{tag}-arm64.dmg"
-    if image.exists() or (out/"Dialogue.app").exists(): raise FileExistsError("Choose an unused artifact directory")
+    if image.exists() or (out/(name+".app")).exists(): raise FileExistsError("Choose an unused artifact directory")
     with tempfile.TemporaryDirectory(dir=out) as temp:
         work=Path(temp)
-        app=work/"Dialogue.app"
+        app=work/(name+".app")
         contents=app/"Contents"
         resources=contents/"Resources"
         code=resources/"Application"
@@ -129,6 +157,11 @@ def build(args):
                   "preview.localhost":{"NSIncludesSubdomains":True,"NSExceptionAllowsInsecureHTTPLoads":True}}},
               "SUFeedURL":args.feed,"SUPublicEDKey":args.public_key,"SUEnableAutomaticChecks":True,
               "SUAutomaticallyUpdate":False,"SUScheduledCheckInterval":86400,"SUShowReleaseNotes":False}
+        if pilot:
+            info.update({"CFBundleIdentifier":PILOT_ID, "DialogueProfileName":name,"SUEnableAutomaticChecks":False})
+            for item in ["SUFeedURL","SUPublicEDKey"]:
+                info.pop(item,None)
+            shutil.copyfile(args.workspace_profile,contents/"embedded.provisionprofile")
         if args.acceptance:
             root=args.acceptance_root.resolve() if args.acceptance_root else None
             if not root or not str(root).startswith("/private/tmp/"): raise ValueError("Choose a disposable acceptance root in /private/tmp")
@@ -136,11 +169,18 @@ def build(args):
         (contents/"Info.plist").write_bytes(plistlib.dumps(info))
         sources=[ROOT/"mac/main.swift",ROOT/"mac/Updater.swift"]
         flags=[]
+        if pilot:
+            sources.append(ROOT/"mac/WorkspaceSignIn.swift")
+            flags=["-D","DIALOGUE_WORKSPACE_PILOT"]
         if args.acceptance:
             flags=["-D","DIALOGUE_ACCEPTANCE"]; sources.extend([ROOT/"mac/tests/Acceptance.swift",ROOT/"mac/tests/Retest.swift",ROOT/"mac/tests/WindowHover.swift"])
         run("/usr/bin/xcrun","swiftc","-O","-target","arm64-apple-macos26.0","-module-cache-path",cache/"swift-modules","-F",frameworks,
             "-Xlinker","-rpath","-Xlinker","@executable_path/../Frameworks",*flags,*sources,"-o",executable)
-        sign_bundle(app,args.identity)
+        entitlements=None
+        if pilot:
+            entitlements=work/"workspace-entitlements.plist"
+            entitlements.write_bytes(plistlib.dumps(pilot_ent))
+        sign_bundle(app,args.identity,entitlements)
         run("/usr/bin/codesign","--verify","--deep","--strict",app)
         stage=work/"image"; stage.mkdir()
         app.rename(stage/app.name)
@@ -156,7 +196,7 @@ def build(args):
         (work/"candidate.dmg").rename(image)
         print(image,flush=True)
 
-def sign_bundle(app,identity):
+def sign_bundle(app,identity,entitlements=None):
     if not identity:
         run("/usr/bin/codesign","--force","--sign","-",app)
         return
@@ -173,7 +213,8 @@ def sign_bundle(app,identity):
         if not ent and "Sparkle.framework" in relative.parts:
             ent=["--preserve-metadata=identifier,entitlements"]
         run("/usr/bin/codesign","--force","--timestamp","--options","runtime","--sign",identity,*ent,relative)
-    run("/usr/bin/codesign","--force","--timestamp","--options","runtime","--sign",identity,app)
+    ent=["--entitlements",entitlements] if entitlements else []
+    run("/usr/bin/codesign","--force","--timestamp","--options","runtime","--sign",identity,*ent,app)
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
@@ -181,6 +222,7 @@ if __name__=="__main__":
     parser.add_argument("--build",type=int,default=20000)
     for key in ["cache","out"]: parser.add_argument("--"+key,type=Path,required=True)
     for key in ["public-key","feed"]: parser.add_argument("--"+key,required=True)
+    parser.add_argument("--workspace-profile",type=Path,help="Mac Associated Domains provisioning profile for the separate workspace pilot")
     parser.add_argument("--identity")
     parser.add_argument("--notary-profile")
     parser.add_argument("--acceptance",action="store_true")

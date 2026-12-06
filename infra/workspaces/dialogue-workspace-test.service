@@ -1,0 +1,40 @@
+[Unit]
+Description=Dialogue V2 private workspace pilot
+After=network.target
+RequiresMountsFor=/srv/dialogue-workspace-test
+ConditionPathIsMountPoint=/srv/dialogue-workspace-test
+
+[Service]
+Type=simple
+User=dialogue-workspace-test
+Group=dialogue-workspace-test
+WorkingDirectory=/opt/dialogue-workspace-test/current
+Environment=DIALOGUE_WORKSPACE_ORIGIN=https://workspace-test.idealogue.studio
+Environment=DIALOGUE_WORKSPACE_PORT=4291
+Environment=DIALOGUE_WORKSPACE_PROXY=nginx
+Environment=DIALOGUE_WORKSPACE_DATA=/srv/dialogue-workspace-test/identity
+EnvironmentFile=/etc/dialogue-workspace-test/service.env
+ExecStart=/opt/dialogue-workspace-test/runtime/bin/node workspaces/start.cjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+MemoryMax=256M
+MemorySwapMax=0
+CPUQuota=50%
+TasksMax=32
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ReadWritePaths=/srv/dialogue-workspace-test
+InaccessiblePaths=-/srv/dialogue -/etc/dialogue -/etc/dialogue-backup -/etc/dialogue-acme-dns -/opt/dialogue -/etc/letsencrypt
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
