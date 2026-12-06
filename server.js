@@ -502,7 +502,7 @@ function streamFile(res, absolute, stat, extraHeaders = {}) {
 
 // --- file serving ----------------------------------------------------------------
 
-async function serveAppFile(res, pathname) {
+async function serveAppFile(res, pathname, identity) {
   let relativePath;
   try {
     relativePath = decodeURIComponent(pathname === '/' ? '/index.html' : pathname);
@@ -527,11 +527,33 @@ async function serveAppFile(res, pathname) {
   if (!stat?.isFile()) throw new HttpError(404, 'Not found.');
   // Local and hosted editors share the canvas markup. Select the local shell before
   // the browser parses the page, so its first paint uses the final stylesheet.
-  if (localV2 && top === 'workspace.html') {
-    const template = await fsp.readFile(absolute, 'utf8');
-    const html = template.replace('<html ', '<html data-local-design="true" ')
-      .replace('<body class="', '<body class="design-editor ')
-      .replace('<!-- workspace profile stylesheet -->', '<link rel="stylesheet" href="/css/design-v2.css">');
+  if (localV2 && ['design-projects.html', 'settings.html', 'workspace.html'].includes(top)) {
+    let html = await fsp.readFile(absolute, 'utf8');
+    if (top !== 'workspace.html') {
+      const { pageNavigation } = await import('./js/design-navigation.mjs');
+      const { user } = identity;
+      // Use only the current member's bounded, saved PNG. The response is never cached.
+      const saved = user.avatarUrl && accounts.db.prepare('SELECT png FROM avatars WHERE user_id=?').get(user.id);
+      const image = saved ? Buffer.from(saved.png).toString('base64') : '';
+      const nav = pageNavigation(top === 'settings.html' ? 'settings' : 'projects', user, nativeVersion, image);
+      html = html.replace('<!-- local design navigation -->', () => nav);
+    }
+    if (top === 'settings.html') {
+      html = html.replace('<html ', '<html data-local-design="true" ')
+        .replace('<body class="', '<body class="design-settings ')
+        .replace('<script src="/js/local-experience.js"></script>', '')
+        .replace('</head>', '<link rel="stylesheet" href="/css/design-v2.css"></head>')
+        .replace('<aside class="sidebar">', '<aside class="sidebar" hidden>')
+        .replace('<header class="page-head">', '<header class="page-head" hidden>');
+      if (identity.user.avatarUrl) {
+        html = html.replace('src="assets/settings-v2/avatar-default.png"', () => `src="${identity.user.avatarUrl}"`);
+      }
+    }
+    if (top === 'workspace.html') {
+      html = html.replace('<html ', '<html data-local-design="true" ')
+        .replace('<body class="', '<body class="design-editor ')
+        .replace('<!-- workspace profile stylesheet -->', '<link rel="stylesheet" href="/css/design-v2.css">');
+    }
     res.writeHead(200, {'Content-Type':'text/html; charset=utf-8', 'Content-Length':Buffer.byteLength(html),
       'Cache-Control':'no-store', 'Referrer-Policy':'same-origin'});
     res.end(html);
@@ -1095,7 +1117,7 @@ async function requestHandler(req, res) {
     if ((url.pathname === '/' || url.pathname === '/index.html') && identity && url.searchParams.get('reauth') !== '1') { res.writeHead(302, { Location: '/projects.html' }); res.end(); return; }
     if (!/^\/(?:assets|css|js)\//.test(url.pathname) && !['/', '/index.html'].includes(url.pathname) && !identity) { res.writeHead(302, { Location: `/?next=${encodeURIComponent(url.pathname + url.search)}` }); res.end(); return; }
     const designPages = {'/projects.html':'/design-projects.html'};
-    await serveAppFile(res, (design && designPages[url.pathname]) || url.pathname);
+    await serveAppFile(res, (design && designPages[url.pathname]) || url.pathname, identity);
   } catch (error) {
     const known = error instanceof HttpError || error instanceof FigmaError || error instanceof RequestError || error instanceof AccountError || error instanceof WorkerError || error instanceof CatalogError || error instanceof ProjectError;
     const status = known ? error.status : 500;

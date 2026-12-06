@@ -74,7 +74,16 @@ function bindProfile() {
   $('[data-add-passkey]').addEventListener('click',e=>act(e.currentTarget,async()=>{await window.DialogueAccount.passkey(true);await renderPasskeys();tell('Passkey added.',false);}));
   const input=$('#avatar-file'),target=$('[data-avatar-upload]');
   const withAvatarLock=async task=>{target.disabled=$('[data-avatar-remove]').disabled=true;try{return await task();}finally{target.disabled=$('[data-avatar-remove]').disabled=false;}};
-  const upload=file=>act(target,()=>withAvatarLock(async()=>{$('[data-profile-save]').textContent='Saving…';try{await avatarUpload(file);}catch(e){$('[data-profile-save]').textContent='Not saved';throw e;}}));
+  const upload = file => {
+    if (!file) return;
+    return act(target, () => withAvatarLock(async () => {
+      target.setAttribute('aria-busy', 'true');
+      $('[data-profile-save]').textContent = 'Saving…';
+      try { await avatarUpload(file); }
+      catch (error) { $('[data-profile-save]').textContent = 'Not saved'; throw error; }
+      finally { target.removeAttribute('aria-busy'); }
+    }));
+  };
   target.addEventListener('click',()=>input.click());input.addEventListener('change',()=>{upload(input.files[0]);input.value='';});
   for(const event of ['dragenter','dragover'])target.addEventListener(event,e=>{e.preventDefault();target.classList.add('is-dragging');});
   target.addEventListener('dragleave',()=>target.classList.remove('is-dragging'));target.addEventListener('drop',e=>{e.preventDefault();target.classList.remove('is-dragging');upload(e.dataTransfer.files[0]);});
@@ -126,9 +135,8 @@ async function init() {
   if(document.readyState==='loading')await new Promise(r=>document.addEventListener('DOMContentLoaded',r,{once:true}));
   session=await window.DialogueAccountReady;if(!session?.user)return;api=window.DialogueAccount.api;
   if(localDesign){
-    const {nav,node:make,version}=await import('./design-shell.mjs');
-    const side=make('nav',{className:'design-nav',ariaLabel:'Navigation'});document.body.append(side);await nav(side,'settings');
-    document.body.classList.add('design-settings');
+    const {bindNavigationAccount,node:make,version}=await import('./design-shell.mjs');
+    bindNavigationAccount();
     const passkeys=$('.settings-passkey-row');
     const passkeyLabel=make('span',{className:'design-field-label',id:'design-passkey-label',textContent:'Passkey'});
     passkeys.setAttribute('role','group');

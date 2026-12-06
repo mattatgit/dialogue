@@ -6,6 +6,32 @@ import WebKit
 // The QA bundle records the result of clicking a known disposable prototype.
 @MainActor func observeAcceptancePreview(_ configuration: WKWebViewConfiguration) {
     let navigationProbe = """
+    if(['/settings.html','/projects.html'].includes(location.pathname) && sessionStorage.getItem('probe-shell')==='1') {
+      const realFetch=window.fetch.bind(window);
+      let ready;
+      const gate=new Promise(resolve=>ready=resolve);
+      const trace=window.qaPageChrome={samples:0,frames:0,violations:[],released:false};
+      window.qaReleaseProfile=()=>{trace.released=true;ready()};
+      window.fetch=async(input,options)=>{
+        if(new URL(input instanceof Request?input.url:input,location.href).pathname==='/api/auth/session')await gate;
+        return realFetch(input,options);
+      };
+      const sample=()=>{
+        if(!document.body || !document.querySelector('.design-nav') || !document.styleSheets.length) return;
+        const nav=document.querySelector('.design-account'), r=nav?.getBoundingClientRect();
+        if(!r || !r.width) return;
+        trace.samples++;
+        if([...document.querySelectorAll('.page-head,.sidebar')].some(e=>e.getClientRects().length))trace.violations.push('legacy chrome');
+        if(document.querySelectorAll('.design-account').length!==1 || !nav.querySelector('img')) trace.violations.push('missing saved profile');
+        if(trace.first && (r.x!==trace.first[0] || r.y!==trace.first[1]))trace.violations.push('account moved');
+        trace.first??=[r.x,r.y];
+      };
+      const observer=new MutationObserver(sample);
+      observer.observe(document,{childList:true,subtree:true});
+      const frame=()=>{trace.frames++;sample();if(!trace.released) requestAnimationFrame(frame)};
+      requestAnimationFrame(frame);
+      window.qaSampleChrome=sample;
+    }
     if(location.pathname === '/workspace.html') {
       const trace = window.qaNavigation = {samples:0,legacy:[],left:[],duration:0,finished:false,reduced:matchMedia('(prefers-reduced-motion: reduce)').matches};
       const sample = () => {
@@ -85,8 +111,7 @@ import WebKit
                     do { try await runMacRetest(view:view,origin:origin,support:support) }
                     catch { try? String(describing:error).write(to:support.appendingPathComponent("retest-error.txt"),atomically:true,encoding:.utf8) }
                 }
-                if command["operation"] == "close-window", let window=view.window, let content=window.contentView,
-                   let close=content.hitTest(NSPoint(x:38,y:content.bounds.height-40)) as? NSButton {
+                if command["operation"] == "close-window", let close=view.window?.standardWindowButton(.closeButton) {
                     close.performClick(nil)
                     return
                 }

@@ -15,8 +15,8 @@ private final class HeaderDragArea: NSView {
 final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var view: WKWebView!
-    private var headerButtons: [NSButton] = []
-    private var titlebarButtons: [NSButton] = []
+    private var systemButtonCentres: [NSPoint] = []
+    private var systemTitlebar = false
     private let buttonKinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     private var backend: Process?
     private let input = Pipe()
@@ -86,7 +86,13 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             window.setFrame(rect,display:false)
         }
         window.makeKeyAndOrderFront(nil)
-        installHeaderButtons(in:content)
+        systemButtonCentres = buttonKinds.compactMap { kind in
+            window.standardWindowButton(kind).map { button in
+                let rect = content.convert(button.bounds, from:button)
+                return NSPoint(x:rect.midX, y:content.bounds.maxY - rect.midY)
+            }
+        }
+        positionWindowButtons()
         NSApp.activate(ignoringOtherApps:true)
         do {
             try FileManager.default.createDirectory(at:support,withIntermediateDirectories:true,
@@ -98,40 +104,56 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         } catch { showFailure(error.localizedDescription) }
     }
 
-    // Ask AppKit for the actual window controls. Their cells, actions, symbols
-    // and native sizes belong to AppKit. Only their windowed positions change.
-    private func installHeaderButtons(in content: NSView) {
-        let originals = buttonKinds.compactMap { window.standardWindowButton($0) }
-        let buttons = buttonKinds.compactMap { NSWindow.standardWindowButton($0, for:window.styleMask) }
-        guard originals.count == buttonKinds.count && buttons.count == originals.count else { return }
-        titlebarButtons = originals
-        headerButtons = buttons
-        for (index, button) in buttons.enumerated() {
-            let size = button.frame.size
-            button.target = window
-            button.translatesAutoresizingMaskIntoConstraints = false
-            content.addSubview(button)
-            NSLayoutConstraint.activate([
-                button.centerXAnchor.constraint(equalTo:content.leadingAnchor, constant:38 + CGFloat(index) * 20),
-                button.centerYAnchor.constraint(equalTo:content.topAnchor, constant:40),
-                button.widthAnchor.constraint(equalToConstant:size.width),
-                button.heightAnchor.constraint(equalToConstant:size.height)
-            ])
+    // Keep all three original buttons in AppKit's title bar. It owns their shared
+    // rollover, accessibility roles and the green button's window-management menu.
+    private func positionWindowButtons(restore: Bool = false) {
+        guard restore || (!systemTitlebar && !window.styleMask.contains(.fullScreen)),
+              systemButtonCentres.count == buttonKinds.count,
+              let content = window.contentView, let frame = content.superview else { return }
+        let buttons = buttonKinds.compactMap { window.standardWindowButton($0) }
+        guard buttons.count == buttonKinds.count, let first = buttons.first, let group = first.superview,
+              buttons.allSatisfy({ $0.superview === group }) else { return }
+
+        // Locate the title-bar branch beside the full-size content view without
+        // depending on a particular number of AppKit wrapper views.
+        var titlebar = group
+        while let parent = titlebar.superview, parent !== frame { titlebar = parent }
+        guard titlebar.superview === frame, titlebar !== content else { return }
+
+        let centres = restore ? systemButtonCentres : [NSPoint(x:38,y:40),NSPoint(x:58,y:40),NSPoint(x:78,y:40)]
+        let target = content.convert(NSPoint(x:centres[0].x,y:content.bounds.maxY-centres[0].y),to:frame)
+        let dy = target.y - frame.convert(first.bounds,from:first).midY
+        var changed = false
+        if abs(dy) > 0.01 {
+            titlebar.setFrameOrigin(NSPoint(x:titlebar.frame.minX,y:titlebar.frame.minY+dy))
+            changed = true
         }
-        showSystemTitlebarButtons(false)
+        for (button, centre) in zip(buttons,centres) {
+            let dx = centre.x - content.convert(button.bounds,from:button).midX
+            if abs(dx) > 0.01 {
+                button.setFrameOrigin(NSPoint(x:button.frame.minX+dx,y:button.frame.minY))
+                changed = true
+            }
+        }
+        // AppKit recalculates the frame's group tracking rectangle at the end
+        // of a resize. Moving only the title bar otherwise leaves the old one live.
+        if changed && !window.inLiveResize { frame.viewDidEndLiveResize() }
     }
 
-    private func showSystemTitlebarButtons(_ show: Bool) {
-        guard !headerButtons.isEmpty else { return }
-        for (original, button) in zip(titlebarButtons, headerButtons) {
-            original.isHidden = !show
-            button.isHidden = show
-        }
+    func windowDidResize(_ notification: Notification) { positionWindowButtons() }
+    func windowDidUpdate(_ notification: Notification) { positionWindowButtons() }
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        systemTitlebar = true
+        positionWindowButtons(restore:true)
     }
-
-    func windowWillEnterFullScreen(_ notification: Notification) { showSystemTitlebarButtons(true) }
-    func windowDidExitFullScreen(_ notification: Notification) { showSystemTitlebarButtons(false) }
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) { showSystemTitlebarButtons(false) }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        systemTitlebar = false
+        positionWindowButtons()
+    }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        systemTitlebar = false
+        positionWindowButtons()
+    }
 
     private func installMenus() {
         let bar = NSMenu()

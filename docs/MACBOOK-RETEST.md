@@ -1,6 +1,19 @@
 # MacBook acceptance and Stage 3 retest
 
-## Current candidate · V2.0.4 (20005)
+## Current candidate · V2.0.5 (20006)
+
+1. Quit Dialogue. Open **Dialogue-2.0.5-Internal-arm64.dmg**, drag Dialogue into Applications, choose **Replace**, then reopen it.
+2. Hover over each traffic light. All three native symbols should appear together and clear when you move away. Try once with Dialogue in front and again after clicking another window. Check that the controls still work at their familiar positions.
+3. In Projects, move over a tile and then its neighbour. The hovered tile should grow about 3% and show a soft shadow. With Reduce Motion enabled, only the shadow should change. The tile and its menu should both still open.
+4. Open your existing prototype. Your messages should be neutral and Dialogue’s replies pale blue. Click **+ → Add a file**, choose a landscape or portrait image and check that you can recognise the whole picture beside its filename. Remove it with **×**. You can do this without sending a message.
+5. Open **Create** or **Rename**. Click in the name field, type a few letters, then use Tab and Shift-Tab. Text fields should show the caret. Buttons and menus should show subtle keyboard feedback. Cancel the dialog. The same focus treatment applies to Settings and the conversation and annotation inputs.
+6. Switch between Projects and Settings a few times. The account block should stay in place, with your saved picture, and the top bar should stay free of a transient Settings heading.
+7. In Build mode, use Select on an element and draw an Area near the lower edge. The comment should leave the target visible. A large selection can put the comment in the conversation sidebar. Try zooming or resizing with a comment open, then cancel it.
+8. In Settings, move the pointer off your avatar. The saved photo should be fully visible, including after reopening Dialogue. Hovering exposes the change-photo action. Cancelling the native picker should preserve your photo.
+
+This internal candidate keeps the existing profile and app identity. To roll back, quit and replace the app with the V2.0.4 installer.
+
+## Previous candidate · V2.0.4 (20005)
 
 Quit Dialogue, open **Dialogue-2.0.4-Internal-arm64.dmg**, drag **Dialogue** into **Applications** and choose **Replace**. Look for Matt’s new icon in Applications, in the Dock while Dialogue is running, and under **Dialogue → About Dialogue**. Then continue with steps 2–4 of the V2.0.3 MacBook checklist below.
 

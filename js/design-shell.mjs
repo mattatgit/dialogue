@@ -27,43 +27,22 @@ export function avatar(person) {
         textContent: (person?.name || 'D').slice(0, 1).toUpperCase()
       });
 }
-export async function nav(box, current, compact = false) {
-  for (const [key, label, icon, url] of [
-    ['projects', 'Projects', 'design-v2/projects.svg', '/projects.html'],
-    ['systems', 'Design systems', 'settings-v2/design-systems.svg', null],
-    ['settings', 'Settings', 'design-v2/settings.svg', '/settings.html']
-  ]) {
-    const a = url ? node('a', { href: url }) : node('button', { type: 'button', disabled: true });
-    a.className = 'design-nav-item';
-    a.title = url ? label : 'Design systems are unavailable in local V2.';
-    a.setAttribute('aria-label', label);
-    if (key === current) a.setAttribute('aria-current', 'page');
-    a.append(node('span', {className:'design-nav-icon'}, node('img', { src: '/assets/' + icon, alt: '' })));
-    if (!compact) a.append(node('span', { textContent: label }));
-    box.append(a);
-  }
-  if (!compact) {
-    const { user } = await api('/api/auth/session');
-    if (user) {
-      const chip = node('small',{textContent:version});
-      const updateChip = () => {chip.classList.toggle('mac-update-available',window.dialogueUpdate?.phase==='available');};
-      if (window.dialogueAppVersion) {window.addEventListener('dialogue:update',updateChip);updateChip();}
-      const native = Boolean(window.dialogueAppVersion);
-      box.append(
-        node(
-          native ? 'div' : 'a',
-          native ? {className:'design-account'} : { href:'/settings.html',className:'design-account' },
-          avatar({ name: user.name, avatar: user.avatarUrl }),
-          node(
-            'span',
-            {},
-            native ? node('a',{href:'/settings.html',ariaLabel:'Profile settings'},node('strong',{textContent:user.name})) : node('strong', { textContent: user.name }),
-            native ? node('a',{href:'/settings.html#app',ariaLabel:'Application updates'},chip) : chip
-          )
-        )
-      );
+export function bindNavigationAccount() {
+  const box = $('.design-account');
+  if (!box) return;
+  const chip = box.querySelector('small');
+  const updateChip = () => chip.classList.toggle('mac-update-available',window.dialogueUpdate?.phase==='available');
+  window.addEventListener('dialogue:update', updateChip);
+  updateChip();
+  window.addEventListener('dialogue:profile', ({detail: user}) => {
+    const name = box.querySelector('strong');
+    const url = user.avatarUrl || '';
+    if (box.dataset.avatarUrl !== url || (!url && name.textContent !== user.name)) {
+      box.firstElementChild.replaceWith(avatar({name:user.name,avatar:url}));
+      box.dataset.avatarUrl = url;
     }
-  }
+    name.textContent = user.name;
+  });
 }
 export function closeMenus() {
   document.querySelectorAll('.design-menu').forEach((m) => m.remove());

@@ -1,6 +1,7 @@
 // Register the shared canvas and conversation listeners before announcing the workspace.
 import './prototype-review.mjs';
-import { $, node, api, nav, menu, duplicate, confirmAction, message } from './design-shell.mjs';
+import { navigationItems } from './design-navigation.mjs';
+import { $, node, api, menu, duplicate, confirmAction, message } from './design-shell.mjs';
 if (document.readyState === 'loading')
   await new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
 const params = new URLSearchParams(location.search),
@@ -23,7 +24,7 @@ let project,
 const fire = (name, detail) => dispatchEvent(new CustomEvent('dialogue:' + name, { detail }));
 const sidebar = node('nav', { className: 'design-nav compact', ariaLabel: 'Navigation' });
 document.body.append(sidebar);
-await nav(sidebar, 'projects', true);
+sidebar.innerHTML = navigationItems('projects', true);
 const title = node('strong'),
   history = node('button', {
     type: 'button',

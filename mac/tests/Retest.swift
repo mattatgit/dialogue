@@ -35,9 +35,9 @@ import UniformTypeIdentifiers
         if let last {try save("lastWindowState",last)}
         throw failure("Timed out waiting for " + name)
     }
-    func key(_ text:String,_ code:UInt16) {
+    func key(_ text:String,_ code:UInt16,_ modifiers:NSEvent.ModifierFlags = []) {
         for type in [NSEvent.EventType.keyDown,.keyUp] {
-            if let event = NSEvent.keyEvent(with:type,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:code) {
+            if let event = NSEvent.keyEvent(with:type,location:.zero,modifierFlags:modifiers,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:code) {
                 if type == .keyDown {view.keyDown(with:event)} else {view.keyUp(with:event)}
             }
         }
@@ -84,6 +84,7 @@ import UniformTypeIdentifiers
             const r=opacity.getBoundingClientRect(), shell=main.getBoundingClientRect();
             return {innerHeight,mainBottom:shell.bottom,lastControlBottom:r.bottom,bottomPadding:shell.bottom-r.bottom,focusBottom,focusTop,
               focused:document.activeElement.name||document.activeElement.tagName,
+              existingPhotoOpacity:getComputedStyle(document.querySelector('[data-avatar-image]')).opacity,
               keyboardReached:document.activeElement===opacity && focusBottom<=innerHeight,
               passkey:!!document.querySelector('.settings-passkey-row').getClientRects().length,
               passkeyAddEnabled:!document.querySelector('[data-add-passkey]').disabled,
@@ -103,13 +104,12 @@ import UniformTypeIdentifiers
         var lights: [[String:Any]] = []
         for (i, kind) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated() {
             let point=NSPoint(x:38+CGFloat(i)*20,y:content.bounds.height-40)
-            let button=content.hitTest(point) as? NSButton
+            let button=frameView.hitTest(frameView.convert(point,from:content)) as? NSButton
             let rect=button.map {content.convert($0.bounds,from:$0)} ?? .zero
             lights.append(["x":Double(rect.midX),"fromTop":Double(content.bounds.height-rect.midY),"size":[rect.width,rect.height],
                            "enabled":button?.isEnabled == true, "systemAction":button?.action != nil && button?.action == window.standardWindowButton(kind)?.action,
                            "oldPositionClear":!(frameView.hitTest(frameView.convert(NSPoint(x:16+CGFloat(i)*23,y:content.bounds.height-16),from:content)) is NSButton)])
         }
-        facts["buttonFrames"]=content.subviews.compactMap { ($0 as? NSButton).map { b in ["frame":NSStringFromRect(b.frame),"hidden":b.isHidden] } }
         facts["nativeSlotFrames"]=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].compactMap{window.standardWindowButton($0)}.map{ NSStringFromRect(content.convert($0.bounds,from:$0)) }
         facts["nativeButtons"]=lights
         chrome.append(facts)
@@ -123,10 +123,44 @@ import UniformTypeIdentifiers
         try png.write(to:support.appendingPathComponent(name+".png"))
     }
     try await screenshot("settings-laptop")
+    try await click("#account-name")
+    guard try await js("const f=document.activeElement,s=getComputedStyle(f);return f.id==='account-name' && s.outlineStyle==='none' && s.boxShadow==='none'") as? Bool == true else {throw failure("Settings text focus")}
     window.setFrame(oldFrame,display:true)
     // Exercise the same URL as both the latest historic snapshot and the current preview.
     try await page("projects.html")
     try await waitFor("project tile") {try await js("return !!document.querySelector('.design-tile a')") as? Bool == true}
+    let tilePoint = try await js("const r=document.querySelector('.design-tile').getBoundingClientRect();return [r.x+25,r.y+25]") as! [Double]
+    let hoverPoint = view.convert(NSPoint(x:tilePoint[0],y:view.isFlipped ? tilePoint[1] : view.bounds.height-tilePoint[1]),to:nil)
+    let move = NSEvent.mouseEvent(with:.mouseMoved,location:hoverPoint,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:0,pressure:0)!
+    view.mouseMoved(with:move)
+    try await Task.sleep(for:.milliseconds(300))
+    let tileStyle = try await js("""
+        const tile=document.querySelector('.design-tile'), link=tile.querySelector('a');
+        if(!tile.matches(':hover') && document.hidden)return {windowOccluded:true,mouseMovementDelivered:false};
+        for(const a of tile.getAnimations())a.finish();
+        const style=getComputedStyle(tile), bounds=tile.getBoundingClientRect(), surface=document.querySelector('.design-surface').getBoundingClientRect();
+        const reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
+        const scale=style.transform==='none'?1:new DOMMatrixReadOnly(style.transform).a;
+        if((reduced ? scale!==1 : !(scale>=1.02 && scale<=1.05)) || style.boxShadow==='none' ||
+           bounds.left<surface.left || bounds.top<surface.top || !link.contains(document.elementFromPoint(bounds.x+25,bounds.y+25)))throw Error('Tile hover: '+JSON.stringify([scale,style.boxShadow,reduced]));
+        return {scale,shadow:style.boxShadow,reduced,layoutWidth:tile.offsetWidth,paintedWidth:bounds.width};
+        """)
+    try save("tileHover",tileStyle)
+    try await click("#create")
+    try await click("#create-project [name=name]")
+    key("x",7)
+    key("\t",48)
+    try await waitFor("Tab to prompt") {try await js("const e=document.activeElement;return e.name==='prompt' && getComputedStyle(e).outlineStyle==='none'") as? Bool == true}
+    key("\u{19}",48,.shift)
+    try await waitFor("Shift-Tab to name") {try await js("const e=document.activeElement;return e.name==='name' && e.value==='x' && getComputedStyle(e).boxShadow==='none'") as? Bool == true}
+    try await click("#create-project [data-close]")
+    _ = try await js("document.querySelector('.design-more').click();return true")
+    let menuFocus=try await js("const b=document.activeElement;return b.matches('.design-menu button') && getComputedStyle(b).outlineStyle==='none'")
+    guard menuFocus as? Bool==true else {throw failure("Tile menu focus")}
+    _ = try await js("[...document.querySelectorAll('.design-menu button')].find(b=>b.textContent==='Rename').click();return true")
+    try await waitFor("Rename field with caret") {try await js("const e=document.activeElement;return e.matches('dialog[open] input') && getComputedStyle(e).outlineStyle==='none' && getComputedStyle(e).boxShadow==='none'") as? Bool==true}
+    _ = try await js("document.querySelector('dialog[open]').close();return true")
+    try save("focusNavigation",["settingsPointer":true,"createTyped":true,"tabToPrompt":true,"shiftTabToName":true,"rename":true,"tileMenu":true])
     _ = try await js("document.querySelector('.design-tile a').click()")
     try await waitFor("rounded prototype") {try await js("return document.querySelector('.review-frame-host')?.style.clipPath.includes('round') === true") as? Bool == true}
     try save("roundedPreviewReady",true)
@@ -278,6 +312,8 @@ import UniformTypeIdentifiers
             q('.review-hit-layer').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,clientX:rect.left+115*scale,clientY:rect.top+126*scale}));
             await wait(()=>selection && !q('[data-annotation-form]').hidden,'annotation target');
             if(selection.tag!=='h1')throw Error('Incorrect annotation target: '+selection.tag);
+            const form=q('[data-annotation-form]').getBoundingClientRect(), mark=q('[data-selection-rect]').getBoundingClientRect();
+            if(!(form.right+7<=mark.left || mark.right+7<=form.left || form.bottom+7<=mark.top || mark.bottom+7<=form.top))throw Error('Select comment covers its target');
             q('[data-close-comment]').click();
           }finally{removeEventListener('message',receive)}
           changes.push({transition:which,clip,geometry:bounds,selected:selection.tag,sameDocument:which==='latest' && frame.src===first});
@@ -294,13 +330,86 @@ import UniformTypeIdentifiers
           sample?["unclippedVisibleSamples"] as? Int == 0,
           outsidePixels.count==4, outsidePixels.values.allSatisfy({ $0==0 })
     else {throw failure("Unclipped preview backdrop was visible during a History transition")}
+    let editorFrame=window.frame
+    window.setContentSize(NSSize(width:820,height:560))
+    var placements: [[String:Any]]=[]
+    for (label,zoom,coords) in [("centre","1",[0.38,0.35,0.6,0.56]),("bottom corner","0.75",[0.76,0.77,0.98,0.97]),("large","1.5",[0.01,0.01,0.99,0.99])] {
+        _ = try await js("const z=document.querySelector('.design-canvas-controls select');z.value='\(zoom)';z.dispatchEvent(new Event('change'));document.querySelector('[data-tool=area]').click();return true")
+        try await Task.sleep(for:.milliseconds(120))
+        let bounds=try await js("""
+            const r=document.querySelector('[data-review-frame]').getBoundingClientRect(),v=document.querySelector('.review-scroll').getBoundingClientRect(),t=document.querySelector('.review-tools').getBoundingClientRect();
+            return [Math.max(r.left,v.left)+3,Math.max(r.top,v.top)+3,Math.min(r.right,v.right)-3,Math.min(r.bottom,v.bottom,t.top)-3];
+            """) as! [Double]
+        func point(_ i:Int)->NSPoint {
+            let x=bounds[0]+(bounds[2]-bounds[0])*coords[i],y=bounds[1]+(bounds[3]-bounds[1])*coords[i+1]
+            return view.convert(NSPoint(x:x,y:view.isFlipped ? y : view.bounds.height-y),to:nil)
+        }
+        for (type,p) in [(NSEvent.EventType.leftMouseDown,point(0)),(.leftMouseDragged,point(2)),(.leftMouseUp,point(2))] {
+            let event=NSEvent.mouseEvent(with:type,location:p,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!
+            switch type {case .leftMouseDown:view.mouseDown(with:event);case .leftMouseDragged:view.mouseDragged(with:event);default:view.mouseUp(with:event)}
+            try await Task.sleep(for:.milliseconds(60))
+        }
+        try save("areaInput",try await js("return { zoom:document.body.dataset.zoom,tool:document.querySelector('.review-hit-layer').dataset.tool,open:!document.querySelector('[data-annotation-form]').hidden,frame:document.querySelector('[data-review-frame]').getBoundingClientRect().toJSON() }"))
+        try await waitFor("Area draft "+label) {try await js("return !!document.querySelector('[data-annotation-form]:not([hidden])')") as? Bool==true}
+        let measure="""
+            const q=s=>document.querySelector(s),form=q('[data-annotation-form]'),r=form.getBoundingClientRect(),a=q('[data-selection-rect]').getBoundingClientRect();
+            if(!(r.right+7<=a.left || a.right+7<=r.left || r.bottom+7<=a.top || a.bottom+7<=r.top))throw Error('Overlapping Area draft');
+            if(![q('[data-close-comment]'),form.querySelector('[type=submit]'),q('#annotation-comment')].every(b=>{const p=b.getBoundingClientRect();return b.contains(document.elementFromPoint(p.x+p.width/2,p.y+p.height/2))}))throw Error('Unreachable annotation control');
+            return {docked:!!form.closest('.conversation-sidebar'),width:r.width,height:r.height,focused:document.activeElement===q('#annotation-comment')};
+            """
+        var result=try await js(measure) as! [String:Any]
+        result["case"]=label;result["zoom"]=zoom
+        placements.append(result)
+        try save("areaPlacement",placements)
+        if label=="large" {
+            guard result["docked"] as? Bool==true else {throw failure("Large target did not exercise dock")}
+            _ = try await js("const f=document.querySelector('[data-annotation-form]');f.style.minHeight='180px';return true")
+            window.setContentSize(NSSize(width:900,height:590))
+            try await Task.sleep(for:.milliseconds(200))
+            var growth=try await js(measure) as! [String:Any]
+            growth["case"]="growth and resize";placements.append(growth)
+            _ = try await js("document.querySelector('[data-annotation-form]').style.minHeight='';return true")
+        }
+        try await click("[data-close-comment]")
+    }
+    try save("areaPlacement",placements)
+    window.setFrame(editorFrame,display:true)
+    _ = try await js("const z=document.querySelector('.design-canvas-controls select');z.value='1';z.dispatchEvent(new Event('change'));return true")
     _ = try await js("document.querySelector('[data-add-attachment]').click()")
     _ = try await js("document.querySelector('[data-add-file]').focus()")
     key(" ",49)
     let attachments=try await panel()
     guard attachments.allowsMultipleSelection, !attachments.canChooseDirectories else {throw failure("Composer chooser configuration")}
-    attachments.cancel(nil)
+    if FileManager.default.fileExists(atPath:support.appendingPathComponent("manual-attachment-choice").path) {
+        try await waitFor("native attachment choice",attempts:1000) {window.attachedSheet !== attachments}
+        try await waitFor("native attachment thumbnail") {try await js("return document.querySelector('.composer-file-preview')?.naturalWidth>0") as? Bool==true}
+        try save("nativeAttachmentSelected",true)
+        try await click("[data-remove-file]")
+    } else {
+        attachments.cancel(nil)
+    }
     try save("composerPanel",true)
+    let staged = try await js("""
+        const input=document.querySelector('[data-file-input]'), data=new DataTransfer();
+        const canvas=document.createElement('canvas');canvas.width=90;canvas.height=34;
+        const ctx=canvas.getContext('2d');ctx.fillStyle='#9ac';ctx.fillRect(0,0,90,34);ctx.fillStyle='#987';ctx.fillRect(0,0,32,24);
+        data.items.add(new File([await new Promise(r=>canvas.toBlob(r))],'landscape.png',{type:'image/png'}));
+        data.items.add(new File(['design notes'],'notes.txt',{type:'text/plain'}));
+        input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+        const q=s=>document.querySelector(s);
+        for(let i=0;i<60&&!q('.composer-file-preview')?.naturalWidth;i++)await new Promise(r=>setTimeout(r,60));
+        const image=q('.composer-file-preview'), chips=[...document.querySelectorAll('.composer-file')];
+        if(!image || image.naturalWidth!==90 || image.naturalHeight!==34 || getComputedStyle(image).objectFit!=='contain' ||
+           chips.length!==2 || chips[1].querySelector('img') || chips[1].textContent!=='notes.txt×') throw Error('Image/text staging');
+        const user=q('.conversation-message.is-user'), reply=q('.conversation-message.is-dialogue');
+        if(getComputedStyle(user).backgroundColor!=='rgb(250, 250, 250)' || getComputedStyle(reply).backgroundColor!=='rgb(238, 248, 252)')throw Error('Conversation colours');
+        return {dimensions:[image.naturalWidth,image.naturalHeight],fit:getComputedStyle(image).objectFit,plainText:true,
+                remove:chips[0].querySelector('button').getAttribute('aria-label'),completedReplyColour:getComputedStyle(reply).backgroundColor};
+        """)
+    try await click("[data-remove-file]")
+    try await click("[data-remove-file]")
+    guard try await js("return !document.querySelector('.composer-file')") as? Bool==true else {throw failure("Remove staged file")}
+    try save("stagedAttachments",staged)
     try await page("settings.html")
     try await waitFor("profile") {try await js("return !!document.querySelector('.design-settings [data-avatar-upload]') && !!document.querySelector('#account-name').value") as? Bool == true}
     try await click("[data-avatar-upload]")
@@ -345,7 +454,46 @@ import UniformTypeIdentifiers
     (try await panel()).cancel(nil)
     let retained=try await js("return (await (await fetch('/api/auth/session')).json()).user.avatarUrl")
     guard avatar as? String == retained as? String else {throw failure("Cancel replaced avatar")}
+    guard try await js("return getComputedStyle(document.querySelector('[data-avatar-image]')).opacity==='1'") as? Bool==true else {throw failure("Saved avatar still dim")}
+    try save("savedAvatarOpacity",1)
     try save("cancelPreservedAvatar",true)
+    // Hold the asynchronous account lookup and compare actual WebKit renders
+    // of the signed-in navigation before and after it, on both destinations.
+    _ = try await js("sessionStorage.setItem('probe-shell','1');return true")
+    var chromeSnapshots: [[String:Any]] = []
+    for (index, destination) in ["projects","settings","projects","settings"].enumerated() {
+        try await click(".design-nav-item[href=\"/\(destination).html\"]")
+        try await waitFor("first "+destination+" navigation") {
+            try await js("return location.pathname==='/\(destination).html' && !!window.qaPageChrome && !!document.querySelector('.design-account img')?.naturalWidth") as? Bool==true
+        }
+        let early=try await js("""
+            qaSampleChrome();
+            const box=document.querySelector('.design-account img').getBoundingClientRect();
+            return {x:box.x,y:box.y,w:box.width,h:box.height,released:qaPageChrome.released};
+            """) as! [String:Any]
+        guard early["released"] as? Bool==false, let x=early["x"] as? Double,let y=early["y"] as? Double,
+              let width=early["w"] as? Double,let height=early["h"] as? Double,width==40,height==40 else {throw failure("Early account geometry")}
+        let config=WKSnapshotConfiguration()
+        config.rect=CGRect(x:x,y:y,width:width,height:height)
+        func captureAvatar(_ name:String) async throws -> Data {
+            let image=try await view.takeSnapshot(configuration:config)
+            guard let data=image.tiffRepresentation,let rep=NSBitmapImageRep(data:data),
+                  let png=rep.representation(using:.png,properties:[:]) else {throw failure("Avatar snapshot")}
+            try png.write(to:support.appendingPathComponent(name+".png"))
+            return png
+        }
+        let first=try await captureAvatar("chrome-\(index)-early")
+        _ = try await js("qaReleaseProfile();return true")
+        if destination=="settings" {
+            try await waitFor("Settings binding") {try await js("return !!document.querySelector('#account-name')?.value") as? Bool==true}
+        } else {try await waitFor("Projects tile") {try await js("return !!document.querySelector('.design-tile')") as? Bool==true}}
+        let last=try await captureAvatar("chrome-\(index)-settled")
+        let trace=try await js("qaSampleChrome();return qaPageChrome") as! [String:Any]
+        guard first==last, (trace["samples"] as? Int ?? 0)>0, (trace["violations"] as? [String])?.isEmpty==true else {throw failure("Changing \(destination) navigation: \(trace)")}
+        chromeSnapshots.append(["page":destination,"photoSame":true,"trace":trace,"rect":[x,y,width,height]])
+        try save("pageNavigation",chromeSnapshots)
+    }
+    _ = try await js("sessionStorage.removeItem('probe-shell');return true")
     try await page("projects.html")
     try await waitFor("return to project") {try await js("return !!document.querySelector('.design-tile a')") as? Bool == true}
     _ = try await js("document.querySelector('.design-tile a').click()")
@@ -372,16 +520,18 @@ import UniformTypeIdentifiers
     if !oldBuild {
         let content = window.contentView!
         let dragPoint=NSPoint(x:content.bounds.midX,y:content.bounds.maxY-36)
-        guard let drag=content.hitTest(dragPoint), String(describing:type(of:drag))=="HeaderDragArea",
-              content.hitTest(NSPoint(x:content.bounds.maxX-50,y:content.bounds.maxY-40)) !== drag
+        let chromeRoot = content.superview!
+        let actionPoint = chromeRoot.convert(NSPoint(x:content.bounds.maxX-56,y:content.bounds.maxY-40),from:content)
+        guard let drag=chromeRoot.hitTest(chromeRoot.convert(dragPoint,from:content)), String(describing:type(of:drag))=="HeaderDragArea",
+              let actionHit=chromeRoot.hitTest(actionPoint), actionHit === view || actionHit.isDescendant(of:view)
         else {throw failure("Title bar drag region overlaps editor actions")}
-        let minimise = content.hitTest(NSPoint(x:58,y:content.bounds.height-40)) as? NSButton
+        let minimise = window.standardWindowButton(.miniaturizeButton)
         minimise?.performClick(nil)
         try await waitFor("minimise") { window.isMiniaturized }
         window.deminiaturize(nil)
         try await waitFor("reopen minimised window") { !window.isMiniaturized }
         window.makeKeyAndOrderFront(nil)
-        let green = content.hitTest(NSPoint(x:78,y:content.bounds.height-40)) as? NSButton
+        let green = window.standardWindowButton(.zoomButton)
         let before=window.frame
         green?.performClick(nil)
         try await waitFor("green window button") { window.styleMask.contains(.fullScreen) || window.frame != before }
@@ -395,8 +545,10 @@ import UniformTypeIdentifiers
         window.toggleFullScreen(nil)
         try await waitFor("return from full screen") { !window.styleMask.contains(.fullScreen) }
         try await waitFor("window controls after full screen") {
-            content.hitTest(NSPoint(x:38,y:content.bounds.height-40)) is NSButton && window.standardWindowButton(.closeButton)?.isEnabled == true
+            guard let root=content.superview else {return false}
+            return root.hitTest(root.convert(NSPoint(x:38,y:content.bounds.height-40),from:content)) === window.standardWindowButton(.closeButton)
         }
+        try save("windowHover",try await measureWindowHover(window, directory:support))
         try save("windowLifecycle",["dragRegionHitTest":true,"minimiseAndReopen":true,"greenButtonAction":true,"fullScreenRoundTrip":true])
     }
     try save("conversationPhotosLoaded",4)

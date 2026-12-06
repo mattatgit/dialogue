@@ -1,4 +1,4 @@
-import { stageGeometry, rootClipPath, rectFromPoints, validRect, safeSelection, clamp } from './review-model.mjs';
+import { stageGeometry, rootClipPath, rectFromPoints, validRect, safeSelection, clamp, placeComment } from './review-model.mjs';
 import { readGrid, writeGrid } from './review-preferences.mjs';
 import { replyMarkdown } from './reply-markdown.mjs';
 
@@ -121,6 +121,17 @@ function drawAnchor(value) {
     shape.removeAttribute('hidden');
   }
 }
+function dockComment(docked) {
+  const parent = docked ? rail : canvas;
+  if (annotationComposer.parentElement === parent) return;
+  const focused = annotationComposer.contains(document.activeElement) ? document.activeElement : null;
+  rail.toggleAttribute('data-comment-docked', docked);
+  if (parent.moveBefore) parent.moveBefore(annotationComposer, null);
+  else {
+    parent.append(annotationComposer);
+    focused?.focus({preventScroll:true});
+  }
+}
 function positionComposer() {
   feedback.style.height = 'auto';
   feedback.style.height = `${feedback.value.includes('\n') || feedback.value.length > 42 ? Math.min(240, Math.max(40, feedback.scrollHeight)) : 40}px`;
@@ -140,6 +151,18 @@ function positionComposer() {
     return;
   }
   annotationComposer.style.removeProperty('--arrow-terminal-x'); annotationComposer.style.removeProperty('--arrow-terminal-y');
+  if (localDesign) {
+    const tools = $('.review-tools');
+    const point = placeComment(shape.getBoundingClientRect(), scroll.getBoundingClientRect(),
+      width, height, tools.hidden ? null : tools.getBoundingClientRect());
+    dockComment(!point);
+    if (point) {
+      const bounds = canvas.getBoundingClientRect();
+      annotationComposer.style.left = `${point.x - bounds.left - canvas.clientLeft}px`;
+      annotationComposer.style.top = `${point.y - bounds.top - canvas.clientTop}px`;
+    }
+    return;
+  }
   const target = planePoint({ x: anchor.rect.x, y: anchor.rect.y + anchor.rect.height });
   const x = clamp(target.x - scroll.scrollLeft, 8, Math.max(8, canvas.clientWidth - width - 8));
   let y = target.y - scroll.scrollTop + 8;
@@ -199,6 +222,7 @@ function openComment(value) {
 function clearAnchor() {
   anchor = null; clearShapes(); annotationComposer.hidden = true; annotationFeedback.value = '';
   annotationFigmaUrl = null; annotationFigmaChip.hidden = true; $('[data-annotation-status]').hidden = false;
+  if (localDesign) dockComment(false);
   delete annotationComposer.dataset.anchorType;
   annotationComposer.style.removeProperty('--arrow-terminal-x'); annotationComposer.style.removeProperty('--arrow-terminal-y');
   updateComposerState();
@@ -660,6 +684,9 @@ $('[data-return-current]').addEventListener('click', async () => {
 });
 scroll.addEventListener('scroll', positionComposer);
 new ResizeObserver(updateGeometry).observe(canvas);
+if (localDesign) new ResizeObserver(() => {
+  if (anchor && !annotationComposer.hidden) positionComposer();
+}).observe(annotationComposer);
 addEventListener('dialogue:zoom',updateGeometry);
 addEventListener('keydown', event => {
   if ($('.review-share-dialog').open) return;
@@ -687,8 +714,35 @@ function closeMenus() {
   $('#attachment-menu').hidden = true; $('[data-figma-input]').hidden = true;
   $('[data-add-attachment]').setAttribute('aria-expanded', 'false');
 }
+const stagedImageTypes = new Map([
+  ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'],
+  ['webp', 'image/webp'], ['svg', 'image/svg+xml'],
+]);
 function renderFiles() {
-  $('[data-composer-files]').innerHTML = attachedFiles.map((file, i) => `<span class="composer-file">${esc(file.name)}<button type="button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}">×</button></span>`).join('');
+  const chips = attachedFiles.map((file, index) => {
+    const chip = document.createElement('span');
+    chip.className = 'composer-file';
+    const extension = file.name.split('.').pop().toLowerCase();
+    const mime = stagedImageTypes.get(extension);
+    if (localDesign && mime) {
+      const image = document.createElement('img');
+      image.alt = '';
+      image.className = 'composer-file-preview';
+      image.addEventListener('error', () => image.remove(), { once: true });
+      image.src = `data:${mime};base64,${file.data}`;
+      chip.append(image);
+    }
+    const name = document.createElement('span');
+    name.textContent = file.name;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.dataset.removeFile = String(index);
+    remove.setAttribute('aria-label', 'Remove ' + file.name);
+    remove.textContent = '×';
+    chip.append(name, remove);
+    return chip;
+  });
+  $('[data-composer-files]').replaceChildren(...chips);
   positionComposer();
 }
 $('[data-add-attachment]').addEventListener('click', () => {

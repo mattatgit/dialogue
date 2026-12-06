@@ -137,6 +137,15 @@ html[data-local-design] {
   min-width: 0;
   border-radius: 16px;
   background: #f8f8f8;
+  transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+}
+.design-tile:hover {
+  z-index: 1;
+  transform: scale(1.03);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.12);
+}
+@media (prefers-reduced-motion: reduce) {
+  .design-tile, .design-tile:hover { transition: none; transform: none; }
 }
 .design-tile > a {
   display: block;
@@ -434,9 +443,17 @@ html[data-local-design] {
   object-fit: cover;
   border-radius: 6px;
 }
-.design-editor .conversation-message.is-user {
-  background: #eef8fc;
+.design-editor .conversation-message.is-user { background: #fafafa; }
+.design-editor .conversation-message.is-dialogue { background: #eef8fc; }
+.design-editor .composer-file-preview {
+  flex: none;
+  width: 72px;
+  height: 54px;
+  object-fit: contain;
+  border-radius: 4px;
 }
+.design-editor .composer-file > span { min-width: 0; }
+.design-editor .composer-file > button { flex: none; }
 .design-editor .message-kind:empty {
   display: none;
 }
@@ -444,6 +461,17 @@ html[data-local-design] {
   background: #fafafa;
   border: 1px solid #f3f3f3;
   border-radius: 12px;
+}
+.design-editor .review-composer:not([data-anchor-type="arrow"]) {
+  width: min(296px, calc(var(--chat-width) - 34px));
+}
+.design-editor .conversation-sidebar[data-comment-docked] > .conversation-composer { display: none; }
+.design-editor .conversation-sidebar > .review-composer {
+  position: relative;
+  inset: auto !important;
+  align-self: center;
+  flex: none;
+  margin: 0;
 }
 .design-editor .conversation-composer textarea {
   background: transparent;
@@ -566,7 +594,19 @@ html[data-local-design] {
 .design-editor .composer-send { width: 32px; height: 32px; padding: 0; border-radius: 8px; background: transparent; }
 .design-editor .composer-send::before, .design-editor .composer-send-label { display: none; }
 .design-editor .composer-send:not(:disabled):is(:hover,:focus-visible) { background: #d9d9d9; }
-.design-editor .composer-send:focus-visible, .design-menu button:focus-visible, .design-nav-item:focus-visible { outline: 2px solid #555d57; outline-offset: 1px; }
+/* In the app shell the caret identifies text focus. Tint the control surface
+   when navigating by keyboard, including controls on dark backgrounds. */
+html[data-local-design] :is(input, textarea, select, button, a, [contenteditable], [tabindex]):focus {
+  outline: none;
+}
+html[data-local-design] :is(input, textarea, [contenteditable="true"]):focus { box-shadow: none; }
+html[data-local-design] :is(button, a, select, input[type="checkbox"], input[type="range"], [role="button"]):focus-visible {
+  box-shadow: inset 0 0 0 100vmax rgb(128 128 128 / 0.2);
+}
+html[data-local-design] .review-composer:is([data-state="focused"], [data-state="typing"]) { border-color: var(--review-dust); }
+@media (forced-colors: active) {
+  html[data-local-design] :is(button, a, select, [role="button"]):focus-visible { outline: 2px solid Highlight; }
+}
 .design-editor .composer-enter-icon { inset: 0; width: 32px; height: 32px; display: grid; place-items: center; }
 .design-editor .composer-enter-icon img { position: static; grid-area: 1/1; width: auto; height: auto; transform: rotate(90deg); }
 .design-editor .composer-send .enter-icon-default { opacity: 0; }

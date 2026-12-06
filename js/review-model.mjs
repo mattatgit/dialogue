@@ -1,6 +1,25 @@
 // Pure helpers shared by the UI and dependency-free regression tests.
 export const GRID_DEFAULTS = Object.freeze({ enabled: false, size: 8, color: '#BAE6FF', opacity: 50 });
 export const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Number(n) || 0));
+// All rectangles are measured in the displayed window, after canvas scrolling and zoom.
+export function placeComment(target, bounds, width, height, toolbar) {
+  const gap = 8;
+  const left = bounds.left + gap, right = bounds.right - width - gap;
+  const top = bounds.top + gap, bottom = bounds.bottom - height - gap;
+  if (left > right || top > bottom) return null;
+  const x = clamp(target.left, left, right), y = clamp(target.top, top, bottom);
+  const xs = [x, left, right], ys = [y, top, bottom];
+  const candidates = [
+    ...xs.map(x => ({x, y:Math.max(top, target.bottom + gap)})),
+    ...xs.map(x => ({x, y:Math.min(bottom, target.top - height - gap)})),
+    ...ys.map(y => ({x:Math.max(left, target.right + gap), y})),
+    ...ys.map(y => ({x:Math.min(right, target.left - width - gap), y}))
+  ];
+  return candidates.find(({x,y}) => x >= left && x <= right && y >= top && y <= bottom &&
+    (!toolbar || x + width + gap <= toolbar.left || x >= toolbar.right + gap ||
+     y + height + gap <= toolbar.top || y >= toolbar.bottom + gap)) || null;
+}
+
 export function gridSettings(value = {}) {
   return {
     enabled: value.enabled === true,

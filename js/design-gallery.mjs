@@ -2,7 +2,7 @@ import {
   $,
   node,
   api,
-  nav,
+  bindNavigationAccount,
   avatar,
   menu,
   confirmAction,
@@ -104,4 +104,5 @@ async function load() {
     tiles.append(node('article', { className: 'design-tile' }, open, more));
   }
 }
-await Promise.all([nav($('.design-nav'), 'projects'), load()]).catch((e) => message(e.message));
+bindNavigationAccount();
+await load().catch((e) => message(e.message));

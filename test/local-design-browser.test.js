@@ -11,6 +11,23 @@ test('project navigation keeps legacy controls out of the first frames and honou
 }, async (t) => {
   const s = await designServer(t);
   await s.call('/api/design/projects', {name:'Navigation fixture'});
+  const png = require('./helpers/settings-fixture.js').PNG;
+  const upload = await fetch(s.origin+'/api/account/avatar', {method:'PUT', headers:s.owner.headers, body:JSON.stringify({png})});
+  assert.equal(upload.status,200);
+  for (const page of ['projects', 'settings']) {
+    const response = await fetch(s.origin+'/'+page+'.html',{headers:s.owner.headers});
+    const html = await response.text();
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.ok(html.includes('src="data:image/png;base64,'+png+'"'));
+    assert.ok(html.includes('class="design-account"'));
+    if (page==='settings') {
+      assert.match(html, /<header class="page-head" hidden>/);
+      assert.match(html, /<aside class="sidebar" hidden>/);
+      assert.ok(html.includes('class="design-settings '));
+    }
+    const other = await fetch(s.origin+'/'+page+'.html',{headers:s.viewer.headers});
+    assert.ok(!(await other.text()).includes(png));
+  }
   const runtime = new Workers({dataRoot:path.join(s.root,'navigation-browser'), appRoot:path.resolve(__dirname,'..'),
     config:workerConfig({...s.owner.env,DIALOGUE_WORKER_MODE:'direct'})});
   const browser = await previewBrowser(runtime, await runtime.directory('browser'));
@@ -230,6 +247,11 @@ test(
       () => evaluate('document.querySelector("[data-composer-files]").textContent.includes("reference.png")'),
       'staged attachment'
     );
+    await wait(() => evaluate(`(() => {
+      const preview = document.querySelector('.composer-file-preview');
+      return preview?.naturalWidth > 0 && getComputedStyle(preview).objectFit === 'contain'
+        && !!document.querySelector('[aria-label="Remove reference.png"]');
+    })()`), 'decoded staged image');
     await set('#review-comment', 'Wait for cancellation');
     await click('[data-comment-form] button[type=submit]');
     await wait(() => visible('[data-stop-request]'), 'ongoing activity');
@@ -245,6 +267,9 @@ test(
     for (const phase of ['Reading project files','Editing project files'])
       await wait(() => evaluate('document.querySelector(".conversation-messages").innerText.includes('+JSON.stringify(phase)+')'),phase);
     assert.equal(await evaluate("!!window.currentWorkingAvatar && window.currentWorkingAvatar === document.querySelector('.is-working .message-dialogue-avatar')"), true);
+    assert.deepEqual(await evaluate(`['.is-user', '.is-working'].map(s =>
+      getComputedStyle(document.querySelector('.conversation-message'+s)).backgroundColor)`),
+      ['rgb(250, 250, 250)', 'rgb(238, 248, 252)']);
     await click('[data-stop-request]');
     await wait(() => visible('.design-retry'), 'cancelled request');
     await click('.design-retry');
@@ -278,6 +303,17 @@ test(
     await shot('viewer');
     await c.navigate(s.origin + '/projects.html');
     await wait(() => visible('.design-more'), 'teammate projects');
+    // The painted tile grows while its grid track keeps the same dimensions.
+    const tile = "document.querySelector('.design-tile')";
+    const point = await evaluate(`(() => {const r=${tile}.getBoundingClientRect();return {x:r.x+24,y:r.y+24}})()`);
+    await c.call('Input.dispatchMouseEvent', {type:'mouseMoved', ...point});
+    const trackWidth = await evaluate(`${tile}.offsetWidth`);
+    await c.call('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+    await wait(() => evaluate(`new DOMMatrixReadOnly(getComputedStyle(${tile}).transform).a > 1.02`), 'project tile hover');
+    assert.equal(await evaluate(`getComputedStyle(${tile}).boxShadow !== 'none' && ${tile}.offsetWidth===${trackWidth}`),true);
+    await c.call('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    await wait(() => evaluate(`getComputedStyle(${tile}).transform === 'none' && getComputedStyle(${tile}).boxShadow !== 'none'`),'reduced motion tile');
+    await c.call('Emulation.setEmulatedMedia', {features:[]});
     await click('[aria-label="Actions for Dock study"]');
     await menuItem('Duplicate');
     await wait(() => visible('.design-editor-notice button'), 'tile duplicate trust');

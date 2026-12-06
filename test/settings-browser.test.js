@@ -34,8 +34,27 @@ test('Settings matches its Figma geometry and supports autosave, avatars, one LL
  await hover('.settings-model');await wait(`getComputedStyle(document.querySelector('.settings-model')).backgroundColor==='rgb(224, 242, 238)'`);
  await fill('#account-name','Matt revised');await browser.evaluate(`document.querySelector('#account-name').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);await wait(`document.querySelector('[data-account-profile] strong').textContent==='Matt revised'`);assert.equal((await request(f,'/api/auth/session')).json.user.name,'Matt revised');
  await fill('#account-name','Bad\u0001name');await browser.evaluate(`document.querySelector('#account-name').dispatchEvent(new Event('blur'))`);await wait(`document.querySelector('[data-profile-save]').textContent==='Not saved'`);assert.equal((await request(f,'/api/auth/session')).json.user.name,'Matt revised');await fill('#account-name','Matt revised');await browser.evaluate(`document.querySelector('#account-name').dispatchEvent(new Event('blur'))`);
+ // Hold one upload in the disposable browser to exercise both appearances.
+ await browser.evaluate(`(() => {
+   const real = window.fetch;
+   window.fetch = async (...args) => {
+     if(String(args[0]).endsWith('/api/account/avatar') && args[1]?.method==='PUT') {
+       await new Promise(resolve => window.releaseAvatarUpload = resolve);
+       window.fetch = real;
+     }
+     return real(...args);
+   };
+ })()`);
  const photo=path.join(f.root,'photo.png');await fs.writeFile(photo,Buffer.from(PNG,'base64'));const dom=await browser.call('DOM.getDocument'),fileInput=await browser.call('DOM.querySelector',{nodeId:dom.root.nodeId,selector:'#avatar-file'});await browser.call('DOM.setFileInputFiles',{nodeId:fileInput.nodeId,files:[photo]});
- await wait(`document.querySelector('[data-avatar-image]').src.includes('/api/account/avatars/') && document.querySelector('[data-avatar-image]').complete && document.querySelector('.settings-member-avatar img')!==null`);assert.ok((await request(f,'/api/auth/session')).json.user.avatarUrl);assert.equal(await browser.evaluate(`document.querySelector('[data-account-profile] .avatar img')?.complete`),true);
+ await wait(`!!window.releaseAvatarUpload && getComputedStyle(document.querySelector('[data-avatar-image]')).opacity==='0.6'`);
+ await browser.evaluate('window.releaseAvatarUpload()');
+ await wait(`getComputedStyle(document.querySelector('[data-avatar-image]')).opacity==='1' && document.querySelector('[data-avatar-image]').src.includes('/api/account/avatars/') && document.querySelector('[data-avatar-image]').complete && document.querySelector('.settings-member-avatar img')!==null`);assert.ok((await request(f,'/api/auth/session')).json.user.avatarUrl);assert.equal(await browser.evaluate(`document.querySelector('[data-account-profile] .avatar img')?.complete`),true);
+ const savedPhoto=await browser.evaluate("document.querySelector('[data-avatar-image]').src");
+ const invalid=path.join(f.root,'invalid.png');await fs.writeFile(invalid,'invalid image');
+ await browser.call('DOM.setFileInputFiles',{nodeId:fileInput.nodeId,files:[invalid]});
+ await wait(`document.querySelector('[data-profile-save]').textContent==='Not saved' && !document.querySelector('[data-avatar-upload]').hasAttribute('aria-busy')`);
+ assert.equal(await browser.evaluate("getComputedStyle(document.querySelector('[data-avatar-image]')).opacity"),'1');
+ assert.equal(await browser.evaluate("document.querySelector('[data-avatar-image]').src"),savedPhoto);
  await fill('[name=gridSize]','12');await browser.evaluate(`document.querySelector('[name=gridSize]').dispatchEvent(new Event('change',{bubbles:true}))`);assert.equal(await browser.evaluate(`JSON.parse(localStorage.getItem('dialogue.review.grid.v1')).size`),12);
  await fill('[name=gridOpacity]','73');await browser.evaluate(`document.querySelector('[name=gridOpacity]').dispatchEvent(new Event('change',{bubbles:true}))`);assert.equal(await browser.evaluate(`JSON.parse(localStorage.getItem('dialogue.review.grid.v1')).opacity`),73);
  await browser.evaluate(`(()=>{const e=document.querySelector('.settings-model');e.value='openai-codex/gpt-6.1-mini';e.dispatchEvent(new Event('change'));})()`);await wait(`document.querySelector('.settings-model')?.value==='openai-codex/gpt-6.1-mini' && document.querySelector('[data-connection-status]').textContent===''`);
