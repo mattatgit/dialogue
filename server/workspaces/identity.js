@@ -16,6 +16,13 @@ function label(value, description) {
   return value.trim();
 }
 
+// Only a port crosses the trust boundary. Both peers construct the same fixed IPv4 callback.
+function returnPort(port) {
+  if (port === undefined) return 0; // The signed Universal Link route.
+  requireValue(Number.isInteger(port) && port >= 1024 && port <= 65535,400,'Invalid Mac return address.');
+  return port;
+}
+
 class WorkspaceIdentity {
   constructor({ directory, origin, clock = Date.now }) {
     const url = new URL(origin);
@@ -27,6 +34,10 @@ class WorkspaceIdentity {
     this.db = new DatabaseSync(file);
     fs.chmodSync(file, 0o600);
     this.db.exec(fs.readFileSync(path.join(__dirname,'identity.sql'),'utf8'));
+    this.transaction(() => {
+      if (!this.db.prepare('PRAGMA table_info(app_codes)').all().some(column => column.name === 'return_port'))
+        this.db.exec('ALTER TABLE app_codes ADD COLUMN return_port INTEGER NOT NULL DEFAULT 0');
+    });
   }
 
   transaction(fn) {
@@ -269,18 +280,20 @@ class WorkspaceIdentity {
     this.db.prepare('UPDATE users SET generation=generation+1 WHERE id=?').run(user);
     this.audit('recover',grant.issuer,user);
   }
-  issueCode(session,{challenge,state}) {
+  issueCode(session,{challenge,state,port}) {
     this.current(session,true);
-    requireValue(session.kind==='web' && /^[\w-]{43}$/.test(challenge) && /^[\w-]{43}$/.test(state),400,'Invalid app sign-in.');
+    requireValue(session.kind==='web' && typeof challenge==='string' && typeof state==='string' && /^[\w-]{43}$/.test(challenge) && /^[\w-]{43}$/.test(state),400,'Invalid app sign-in.');
     const raw=token();
-    this.db.prepare('INSERT INTO app_codes VALUES (?,?,?,?,?)').run(digest(raw),session.hash,challenge,state,this.clock()+minutes(1));
+    this.db.prepare('INSERT INTO app_codes (digest,session,proof,state,expires,return_port) VALUES (?,?,?,?,?,?)').run(digest(raw),session.hash,challenge,state,this.clock()+minutes(1),returnPort(port));
     return {code:raw,state};
   }
-  exchange({code,state,verifier}) {
+  exchange({code,state,verifier,port}) {
+    const expectedPort=returnPort(port);
+    requireValue(typeof code==='string' && /^[\w-]{43}$/.test(code) && typeof state==='string' && /^[\w-]{43}$/.test(state),400,'Invalid app sign-in.');
     requireValue(typeof verifier==='string' && /^[\w-]{43,128}$/.test(verifier),400,'Invalid app sign-in.');
     return this.transaction(()=>{
       const row=this.db.prepare('SELECT a.*,s.user,s.authenticated,s.credential FROM app_codes a JOIN sessions s ON s.hash=a.session WHERE a.digest=? AND s.expires>? AND a.expires>?').get(digest(code),this.clock(),this.clock());
-      requireValue(row && row.proof===proof(verifier) && row.state===state,403,'The app sign-in has expired or belongs to another device.');
+      requireValue(row && row.return_port===expectedPort && row.proof===proof(verifier) && row.state===state,403,'The app sign-in has expired or belongs to another device.');
       this.db.prepare('DELETE FROM app_codes WHERE digest=?').run(row.digest);
       return this.newSession(row.user,row.credential,'mac',row.authenticated);
     });

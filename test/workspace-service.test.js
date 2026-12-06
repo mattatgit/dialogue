@@ -4,6 +4,10 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const net=require('node:net');
+const {randomUUID}=require('node:crypto');
+const {execFileSync}=require('node:child_process');
+const {compileReturn,startReturn}=require('./helpers/workspace-return');
+const {token,proof}=require('../server/workspaces/identity');
 const {createWorkspaceServer}=require('../server/workspaces/http');
 const {authenticator}=require('./helpers/passkey-fixture');
 const {Workers,workerConfig}=require('../server/workers');
@@ -45,7 +49,7 @@ test('standalone workspace HTTP service uses exact browser origin, private cooki
 });
 
 test('two browser profiles create and join through the designed passkey flows', {
-  skip:process.platform!=='darwin'||process.env.DIALOGUE_TEST_MAC_LAUNCHD!=='1',timeout:90000
+  skip:process.platform!=='darwin'||process.env.DIALOGUE_TEST_MAC_LAUNCHD!=='1',timeout:180000
 },async t=>{
   const f=await fixture(t);
   const runtime=new Workers({dataRoot:path.join(f.directory,'qa'),appRoot:path.resolve(__dirname,'..'),config:workerConfig({DIALOGUE_MODE:'test',DIALOGUE_WORKER_MODE:'direct'})});
@@ -93,6 +97,31 @@ test('two browser profiles create and join through the designed passkey flows', 
   const link=await a.evaluate('document.querySelector("input[readonly]").value');
   await click(a,'Done');
   await shown(a,'First tester');
+  // Exercise the actual system-browser page and Swift listener in the same exchange.
+  const exe=compileReturn(f.directory), state=token(), verifier=token();
+  const mac=await startReturn(exe,state);
+  const params=new URLSearchParams({challenge:proof(verifier),state,port:mac.port});
+  const stray=await fetch(mac.url+'?'+new URLSearchParams({state:token(),code:token()}));
+  assert.equal(stray.status,400);
+  await a.navigate(f.origin+'/connect?'+params);
+  await click(a,'Connect');
+  const reply=await mac.result();
+  assert.equal(reply.status,0,reply.error);
+  const data={state,code:reply.code,port:mac.port,verifier};
+  const exchange=await f.post('app/exchange',data);
+  assert.equal(exchange.status,200);
+  const session=(await exchange.json()).token;
+  assert.equal((await fetch(f.origin+'/api/account',{headers:{Authorization:'Bearer '+session}})).status,200);
+  assert.equal((await f.post('app/exchange',data)).status,403);
+  await assert.rejects(fetch(mac.url));
+  const cancel=await startReturn(exe,state);
+  params.set('port',cancel.port);
+  await a.navigate(f.origin+'/connect?'+params);
+  await click(a,'Cancel');
+  assert.match((await cancel.result()).error,/cancelled/);
+  const expired=await startReturn(exe,token(),0.3);
+  assert.match((await expired.result()).error,/expired/);
+  await assert.rejects(fetch(expired.url));
   await a.close(); browsers.splice(browsers.indexOf(a),1);
   const b=await browser();
   await addKey(b,'internal');
@@ -103,4 +132,14 @@ test('two browser profiles create and join through the designed passkey flows', 
   await shown(b,'First tester');await shown(b,'Second tester');
   assert.equal(await b.evaluate('document.body?.innerText.includes("Invite to workspace")'),false);
   assert.equal((await f.post('invite/preview',{token:new URL(link).hash.slice(1)})).status,410);
+});
+
+test('the pilot session persists across process restarts in a separate disposable Keychain item', {
+  skip:process.platform!=='darwin'||process.env.DIALOGUE_TEST_MAC_LAUNCHD!=='1',timeout:120000
+},async t=>{
+  const f=await fixture(t);
+  const exe=compileReturn(f.directory), id=randomUUID();
+  const run=op=>execFileSync(exe,[op,id],{timeout:10000});
+  try {run('store');run('reopen');} finally {run('clear');}
+  run('missing');
 });

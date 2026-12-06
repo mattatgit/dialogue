@@ -26,44 +26,24 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
     static let origin = URL(string:"https://" + host)!
     private let window: NSWindow
     private var authentication: ASWebAuthenticationSession?
-    private let service = "studio.idealogue.Dialogue.WorkspacePilot.session"
+    private let store = WorkspaceSessionStore(service: "studio.idealogue.Dialogue.WorkspacePilot.session", account: WorkspaceSignIn.host)
     private let network = URLSession(configuration:.ephemeral,delegate:WorkspaceNetwork(),delegateQueue:nil)
-    private var key: [String:Any] {
-        [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:service,
-         kSecAttrAccount as String:Self.host, kSecUseDataProtectionKeychain as String:true,
-         kSecAttrSynchronizable as String:false]
-    }
-
+    #if DIALOGUE_WORKSPACE_LOOPBACK
+    private let loopback = WorkspaceLoopback()
+    #endif
     init(_ window: NSWindow) { self.window = window }
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
-
-    private func saved() throws -> String? {
-        var query = key; query[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary,&result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data, let raw = String(data:data,encoding:.utf8) else {
-            throw WorkspaceIssue.message("Dialogue could not read its pilot session from Keychain.")
-        }
-        return raw
+    func cancel() {
+        #if DIALOGUE_WORKSPACE_LOOPBACK
+        loopback.cancel()
+        #else
+        authentication?.cancel()
+        #endif
     }
-    private func save(_ raw: String) throws {
-        let data = Data(raw.utf8)
-        var fields = key
-        fields[kSecValueData as String] = data
-        fields[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        var status = SecItemAdd(fields as CFDictionary,nil)
-        if status == errSecDuplicateItem { status = SecItemUpdate(key as CFDictionary,[kSecValueData as String:data] as CFDictionary) }
-        guard status == errSecSuccess else { throw WorkspaceIssue.message("Dialogue could not save this device session in Keychain.") }
-    }
-    private func clear() throws {
-        let result = SecItemDelete(key as CFDictionary)
-        guard result == errSecSuccess || result == errSecItemNotFound else { throw WorkspaceIssue.message("Could not remove the saved pilot session.") }
-    }
-    private func request(_ path: String, body: [String:String]? = nil, token: String? = nil) async throws -> (Data,Int) {
+    private func request(_ path: String, body: [String:Any]? = nil, token: String? = nil) async throws -> (Data,Int) {
         var req = URLRequest(url:Self.origin.appendingPathComponent(path))
         req.timeoutInterval = 15
-        if let body {req.httpMethod="POST"; req.setValue("application/json",forHTTPHeaderField:"Content-Type");req.httpBody=try JSONEncoder().encode(body)}
+        if let body {req.httpMethod="POST"; req.setValue("application/json",forHTTPHeaderField:"Content-Type");req.httpBody=try JSONSerialization.data(withJSONObject:body)}
         if let token {req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")}
         let (data,response) = try await network.data(for:req)
         guard let http = response as? HTTPURLResponse else {throw WorkspaceIssue.message("Could not reach the pilot workspace.")}
@@ -78,17 +58,17 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         return account
     }
     func existing() async throws -> WorkspaceAccount? {
-        guard let token = try saved() else {return nil}
+        guard let token = try store.saved() else {return nil}
         let account = try await profile(token)
-        if account == nil {try clear()}
+        if account == nil {try store.clear()}
         return account
     }
     func signOut() async throws {
-        if let token = try saved() {
+        if let token = try store.saved() {
             let (_,status) = try await request("api/logout",body:[:],token:token)
             guard status == 200 || status == 401 else {throw WorkspaceIssue.message("Could not revoke the device session. Try again when connected.")}
         }
-        try clear()
+        try store.clear()
     }
     private static func secret() throws -> String {
         var bytes=[UInt8](repeating:0,count:32)
@@ -106,6 +86,15 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         var start=URLComponents(url:Self.origin.appendingPathComponent("connect"),resolvingAgainstBaseURL:false)!
         start.queryItems=[URLQueryItem(name:"challenge",value:proof),URLQueryItem(name:"state",value:state)]
         start.fragment=invitation
+        var exchange: [String:Any] = ["state":state,"verifier":verifier]
+        #if DIALOGUE_WORKSPACE_LOOPBACK
+        let reply = try await loopback.wait(state: state) { port in
+            start.queryItems?.append(URLQueryItem(name:"port",value:String(port)))
+            return NSWorkspace.shared.open(start.url!)
+        }
+        exchange["code"] = reply.code
+        exchange["port"] = reply.port
+        #else
         defer { authentication=nil }
         let returned: URL = try await withCheckedThrowingContinuation { continuation in
             let session=ASWebAuthenticationSession(url:start.url!,callback:.https(host:Self.host,path:"/connected")) { url,error in
@@ -124,7 +113,9 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         guard values.filter({$0.name=="state"}).map({$0.value}) == [state], codes.count==1, let code=codes[0].value else {
             throw WorkspaceIssue.message("That sign-in belongs to another request.")
         }
-        let (data,status)=try await request("api/app/exchange",body:["code":code,"state":state,"verifier":verifier])
+        exchange["code"] = code
+        #endif
+        let (data,status)=try await request("api/app/exchange",body:exchange)
         struct Exchange: Decodable {let token:String}
         guard status==200 else {throw WorkspaceIssue.message("Sign-in expired. Try again.")}
         let raw=try JSONDecoder().decode(Exchange.self,from:data).token
@@ -133,7 +124,14 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
             _ = try await request("api/logout",body:[:],token:raw)
             throw WorkspaceIssue.message("Sign out of the current workspace before switching accounts.")
         }
-        try save(raw); return account
+        do { try store.save(raw) }
+        catch {
+            _ = try? await request("api/logout",body:[:],token:raw)
+            throw error
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        return account
     }
 }
 #endif

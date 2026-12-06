@@ -8,7 +8,7 @@
 
 **Stage 3 update, 6 December 2026.** The standalone Apple Silicon application packages the existing local engine and trusted workers behind AppKit and WebKit. The internal candidate adds signed-update verification, recoverable rollback and a separate local profile. [Mac installation and acceptance](MAC-APPLICATION.md)
 
-**Stage 3 closeout and Stage 4 proposal, 6 December 2026.** Matt accepted V2.0.5 for the MacBook cases exercised. The workspace proposal covers a separate passkey and synchronisation pilot for two Macs on the existing host. Matt and Architecture approved stages 4A–4C. Stage 4A has local account and browser coverage. The installed app-link and hosted acceptance gates remain open. [Stage 4A evidence](STAGE-4A-ACCEPTANCE.md) · [Stage 3 closeout](STAGE-3-CLOSEOUT.md) · [Workspace pilot proposal](STAGE-4A-PROPOSAL.md)
+**Stage 3 closeout and Stage 4 proposal, 6 December 2026.** Matt accepted V2.0.5 for the MacBook cases exercised. The workspace proposal covers a separate passkey and synchronisation pilot for two Macs on the existing host. Matt and Architecture approved stages 4A–4C. Stage 4A has local account and browser coverage. For the private pilot Matt and Architecture approved an external browser with a one-time, proof-bound Mac loopback return, and private verified output rendered on each viewer’s Mac. The sole pilot host is `workspace-test.idealogue.studio`. Stage 4B requires hosted backup and enrolment readiness and authentication on two physical Macs. Signed Universal Links remain a distribution gate. [Stage 4A evidence](STAGE-4A-ACCEPTANCE.md) · [Stage 3 closeout](STAGE-3-CLOSEOUT.md) · [Workspace pilot proposal](STAGE-4A-PROPOSAL.md)
 
 ### Baseline and references
 

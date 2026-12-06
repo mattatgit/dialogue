@@ -87,15 +87,17 @@ def workspace_entitlements(profile_path):
 def build(args):
     version=args.version
     if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version): raise ValueError("Use three numeric version components")
-    pilot = args.workspace_profile is not None
-    if pilot and (not args.identity or args.notary_profile or args.acceptance):
+    pilot = bool(args.workspace_profile or args.workspace_loopback)
+    if args.workspace_profile and not args.identity:
         raise ValueError("Supply the pilot Apple Development signing identity and a separate Mac provisioning profile.")
-    pilot_ent = workspace_entitlements(args.workspace_profile) if pilot else None
+    if pilot and (args.notary_profile or args.acceptance):
+        raise ValueError("Build the workspace pilot separately from the distribution and acceptance apps.")
+    pilot_ent = workspace_entitlements(args.workspace_profile) if args.workspace_profile else None
     if not pilot and bool(args.identity) != bool(args.notary_profile):
         raise ValueError("A distribution build requires both Developer ID and the notary keychain profile. Omit both for an internal build.")
-    if args.build < 1 or len(base64.b64decode(args.public_key,validate=True))!=32: raise ValueError("Invalid build number or update public key")
-    feed=urlparse(args.feed)
-    if feed.scheme!="https" and not ((not args.identity or pilot) and feed.scheme=="http" and feed.hostname=="127.0.0.1"):
+    if args.build < 1 or (not pilot and len(base64.b64decode(args.public_key or "",validate=True))!=32): raise ValueError("Invalid build number or update public key")
+    feed=urlparse(args.feed or "")
+    if not pilot and feed.scheme!="https" and not ((not args.identity or pilot) and feed.scheme=="http" and feed.hostname=="127.0.0.1"):
         raise ValueError("A signed release needs an HTTPS update feed; internal tests may use 127.0.0.1")
     cache=args.cache.resolve()
     cache.mkdir(parents=True,exist_ok=True)
@@ -161,7 +163,7 @@ def build(args):
             info.update({"CFBundleIdentifier":PILOT_ID, "DialogueProfileName":name,"SUEnableAutomaticChecks":False})
             for item in ["SUFeedURL","SUPublicEDKey"]:
                 info.pop(item,None)
-            shutil.copyfile(args.workspace_profile,contents/"embedded.provisionprofile")
+            if args.workspace_profile: shutil.copyfile(args.workspace_profile,contents/"embedded.provisionprofile")
         if args.acceptance:
             root=args.acceptance_root.resolve() if args.acceptance_root else None
             if not root or not str(root).startswith("/private/tmp/"): raise ValueError("Choose a disposable acceptance root in /private/tmp")
@@ -170,14 +172,17 @@ def build(args):
         sources=[ROOT/"mac/main.swift",ROOT/"mac/Updater.swift"]
         flags=[]
         if pilot:
-            sources.append(ROOT/"mac/WorkspaceSignIn.swift")
+            sources.extend([ROOT/"mac/WorkspaceSignIn.swift", ROOT/"mac/WorkspaceSessionStore.swift"])
             flags=["-D","DIALOGUE_WORKSPACE_PILOT"]
+            if args.workspace_loopback:
+                sources.append(ROOT/"mac/WorkspaceLoopback.swift")
+                flags.extend(["-D","DIALOGUE_WORKSPACE_LOOPBACK"])
         if args.acceptance:
             flags=["-D","DIALOGUE_ACCEPTANCE"]; sources.extend([ROOT/"mac/tests/Acceptance.swift",ROOT/"mac/tests/Retest.swift",ROOT/"mac/tests/WindowHover.swift"])
         run("/usr/bin/xcrun","swiftc","-O","-target","arm64-apple-macos26.0","-module-cache-path",cache/"swift-modules","-F",frameworks,
             "-Xlinker","-rpath","-Xlinker","@executable_path/../Frameworks",*flags,*sources,"-o",executable)
         entitlements=None
-        if pilot:
+        if pilot_ent:
             entitlements=work/"workspace-entitlements.plist"
             entitlements.write_bytes(plistlib.dumps(pilot_ent))
         sign_bundle(app,args.identity,entitlements)
@@ -221,8 +226,10 @@ if __name__=="__main__":
     parser.add_argument("--version",default="2.0.0")
     parser.add_argument("--build",type=int,default=20000)
     for key in ["cache","out"]: parser.add_argument("--"+key,type=Path,required=True)
-    for key in ["public-key","feed"]: parser.add_argument("--"+key,required=True)
-    parser.add_argument("--workspace-profile",type=Path,help="Mac Associated Domains provisioning profile for the separate workspace pilot")
+    for key in ["public-key","feed"]: parser.add_argument("--"+key)
+    pilot=parser.add_mutually_exclusive_group()
+    pilot.add_argument("--workspace-loopback",action="store_true",help="Private pilot using the system browser and a one-time local return")
+    pilot.add_argument("--workspace-profile",type=Path,help="Mac Associated Domains provisioning profile for the separate workspace pilot")
     parser.add_argument("--identity")
     parser.add_argument("--notary-profile")
     parser.add_argument("--acceptance",action="store_true")

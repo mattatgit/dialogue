@@ -35,6 +35,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var workspaceAccount: WorkspaceAccount?
     private var pendingInvitation: String?
     private var signingIn = false
+    private let workspaceStatus = NSTextField(wrappingLabelWithString: "Connecting to your workspace…")
     #endif
     private var support: URL {
         #if DIALOGUE_WORKSPACE_PILOT
@@ -108,6 +109,12 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         positionWindowButtons()
         NSApp.activate(ignoringOtherApps:true)
         #if DIALOGUE_WORKSPACE_PILOT
+        workspaceStatus.translatesAutoresizingMaskIntoConstraints = false
+        workspaceStatus.alignment = .center
+        content.addSubview(workspaceStatus)
+        NSLayoutConstraint.activate([workspaceStatus.centerXAnchor.constraint(equalTo:content.centerXAnchor),
+                                     workspaceStatus.centerYAnchor.constraint(equalTo:content.centerYAnchor),
+                                     workspaceStatus.widthAnchor.constraint(lessThanOrEqualToConstant:440)])
         workspaceLogin = WorkspaceSignIn(window)
         openPilotWorkspace()
         #else
@@ -130,6 +137,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func openPilotWorkspace() {
         guard let login=workspaceLogin, !signingIn else {return}
         signingIn=true
+        workspaceStatus.stringValue = "Finish signing in in your browser. You can cancel from the Workspace menu."
         Task {
             defer {signingIn=false}
             do {
@@ -139,15 +147,20 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 if invitation == nil, let existing=try await login.existing() { account=existing }
                 else {account=try await login.signIn(invitation:invitation,expectedUser:workspaceAccount?.id)}
                 if workspaceAccount == nil {
+                    workspaceStatus.removeFromSuperview()
                     workspaceAccount=account
                     startLocalApplication()
                 }
                 if pendingInvitation != nil {DispatchQueue.main.async { self.openPilotWorkspace() }}
             } catch {
-                showFailure(error.localizedDescription+" You can retry from the Workspace menu.")
+                workspaceStatus.stringValue = "Choose Workspace → Connect this Mac to sign in."
+                if workspaceAccount == nil {
+                    workspaceStatus.stringValue = error.localizedDescription + "\nChoose Workspace → Connect this Mac to try again."
+                } else { showFailure(error.localizedDescription) }
             }
         }
     }
+    @objc private func cancelPilotSignIn() { workspaceLogin?.cancel() }
     @objc private func managePilotWorkspace() { NSWorkspace.shared.open(WorkspaceSignIn.origin) }
     @objc private func signOutPilotWorkspace() {
         guard let login=workspaceLogin else {return}
@@ -233,7 +246,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         #if DIALOGUE_WORKSPACE_PILOT
         let workspaceItem=NSMenuItem();bar.addItem(workspaceItem)
         let workspaceMenu=NSMenu(title:"Workspace");workspaceItem.submenu=workspaceMenu
-        for (label,selector) in [("Connect this Mac",#selector(openPilotWorkspace)),("Manage workspace",#selector(managePilotWorkspace)),("Sign out and quit",#selector(signOutPilotWorkspace))] {
+        for (label,selector) in [("Connect this Mac",#selector(openPilotWorkspace)),("Cancel sign-in",#selector(cancelPilotSignIn)),("Manage workspace",#selector(managePilotWorkspace)),("Sign out and quit",#selector(signOutPilotWorkspace))] {
             workspaceMenu.addItem(withTitle:label,action:selector,keyEquivalent:"").target=self
         }
         #endif
@@ -416,6 +429,9 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         for callback in callbacks {callback(ok)}
     }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
+        #if DIALOGUE_WORKSPACE_PILOT
+        workspaceLogin?.cancel()
+        #endif
         guard backend?.isRunning == true else {return .terminateNow}
         if !quitting {
             quitting = true

@@ -5,6 +5,13 @@ const incoming=location.pathname;
 const fragment=location.hash.slice(1);
 const query=new URLSearchParams(location.search);
 const appRequest=incoming==='/connect'?{challenge:query.get('challenge'),state:query.get('state')}:null;
+const portText=appRequest && query.get('port');
+if (appRequest && portText !== null) appRequest.port=/^[1-9]\d{3,4}$/.test(portText) ? Number(portText) : 0;
+function returnToMac(params) {
+  const {port}=appRequest;
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Reopen sign-in from the Dialogue app.');
+  location.replace('http://127.0.0.1:'+port+'/dialogue/callback?'+new URLSearchParams(params));
+}
 let admission=incoming==='/admit'?fragment:'';
 let invited=(incoming==='/invite'||incoming==='/connect')?fragment:'';
 let recovery=incoming==='/recover'?fragment:'';
@@ -92,8 +99,12 @@ async function afterSignIn() {
   if(invited){await enrol('invite');return;}
   if(appRequest){
     titled('Connect this Mac');screen.append(el('p','Continue as '+account.name+' in the Dialogue app on this Mac.'));
-    footer(action('Cancel',welcome),action('Connect',async()=>{
+    footer(action('Cancel',()=>{
+      if (appRequest.port!==undefined) returnToMac({state:appRequest.state,error:'cancelled'});
+      else welcome();
+    }),action('Connect',async()=>{
       const {code,state}=await api('app/code',appRequest);
+      if (appRequest.port!==undefined) { returnToMac({code,state}); return; }
       const link=el('a','Return to Dialogue','action');
       link.href='/connected#'+new URLSearchParams({code,state});
       screen.replaceChildren(link);notice.textContent='The return link is valid for one minute.';
@@ -130,6 +141,8 @@ function linkView(title,url,onCancel) {
 async function manage() {
   account=await api('account');titled(account.name);
   const body=el('div',null,'management');screen.append(body);
+  if (incoming==='/invite' || incoming==='/admit' || incoming==='/recover')
+    body.append(el('p','Open Dialogue Workspace Pilot on this Mac and choose Connect this Mac to use this account.'));
   const pictureInput=field(body,'Change profile photo','','file');pictureInput.accept='image/png,image/jpeg,image/webp';
   if(account.avatar_hash){const photo=el('img',null,'avatar');photo.src='/api/avatar/'+encodeURIComponent(account.id)+'?v='+account.avatar_hash;photo.alt='Your photo';body.prepend(photo);}
   pictureInput.onchange=async()=>{

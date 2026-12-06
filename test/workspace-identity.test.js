@@ -75,6 +75,22 @@ test('app sign-in uses a one-time proof-bound return code, scoped device session
   f.advance(61000);assert.throws(()=>store.exchange({...later,verifier}),/expired/);
 });
 
+test('Mac return codes are bound to the exact loopback port and survive a schema upgrade',async t=>{
+  const f=pilot(t), owner=await f.create(), {store}=f;
+  store.db.exec('ALTER TABLE app_codes DROP COLUMN return_port');
+  const upgraded=new WorkspaceIdentity({directory:f.directory,origin:f.origin});
+  t.after(()=>upgraded.close());
+  const state=token(), verifier=token(), challenge=proof(verifier), port=54702;
+  for(const invalid of [0,443,65536,'54702',null,54702.1])
+    assert.throws(()=>upgraded.issueCode(owner.session,{challenge,state,port:invalid}),/return address/);
+  const issued=upgraded.issueCode(owner.session,{challenge,state,port});
+  for(const other of [undefined,54703])
+    assert.throws(()=>upgraded.exchange({...issued,verifier,port:other}),/another device/);
+  const raw=upgraded.exchange({...issued,verifier,port});
+  assert.equal(upgraded.session(raw,'mac').user,owner.session.user);
+  assert.throws(()=>upgraded.exchange({...issued,verifier,port}),/expired/);
+});
+
 test('a spare passkey recovers a solo owner and a designated administrator can recover only an authorised member',async t=>{
   const f=pilot(t),owner=await f.create();const {store}=f;
   const member=await f.register({kind:'invite',token:store.invite(owner.session,owner.workspace).token,name:'Guest'});
@@ -95,4 +111,42 @@ test('a spare passkey recovers a solo owner and a designated administrator can r
   assert.equal(store.account(fresh.session).workspaces[0].role,'owner');
   assert.equal(store.session(owner.raw,'web'),null);
   await assert.rejects(f.login(owner.device),/could not sign in/);
+});
+
+test('an offline restore clears transient access and admits only independently reconfirmed credentials and membership', async t=>{
+  const {execFileSync}=require('node:child_process');
+  const f=pilot(t), {store}=f, owner=await f.create();
+  const member=await f.register({kind:'invite',token:store.invite(owner.session,owner.workspace).token,name:'Guest'});
+  const oldInvite=store.invite(owner.session,owner.workspace);
+  const oldCode=store.issueCode(owner.session,{challenge:proof(token()),state:token()});
+  const op=(...args)=>execFileSync('python3',[path.resolve(__dirname,'../infra/workspaces/recover.py'),...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+  const snapshot=path.join(f.directory,'snapshot.sqlite');
+  op('snapshot',path.join(f.directory,'workspace-v2.sqlite'),snapshot);
+  store.removeMember(owner.session,owner.workspace,member.session.user);
+  store.revokeInvite(owner.session,owner.workspace,oldInvite.id);
+  const {candidates,review}=JSON.parse(op('inventory',snapshot));
+  review.credentials=candidates.credentials.filter(key=>key.user===owner.session.user);
+  review.members=candidates.members.filter(member=>member.user===owner.session.user);
+  const plan=path.join(f.directory,'review.json');
+  const restoredDir=path.join(f.directory,'restored'); fs.mkdirSync(restoredDir);
+  const restoredDb=path.join(restoredDir,'workspace-v2.sqlite');
+  fs.writeFileSync(plan,JSON.stringify({...review,snapshot_sha256:'wrong snapshot'}));
+  assert.throws(()=>op('restore',snapshot,restoredDb,'--review',plan));
+  assert.equal(fs.existsSync(restoredDb),false);
+  fs.writeFileSync(plan,JSON.stringify(review));
+  op('restore',snapshot,restoredDb,'--review',plan);
+  assert.throws(()=>op('restore',snapshot,restoredDb,'--review',plan));
+  const restored=new WorkspaceIdentity({directory:restoredDir,origin:f.origin});
+  try {
+    assert.equal(restored.session(owner.raw,'web'),null);
+    assert.equal(restored.session(member.raw,'web'),null);
+    assert.throws(()=>restored.previewInvite(oldInvite.token),/revoked/);
+    assert.equal(restored.db.prepare('SELECT count(*) AS n FROM app_codes').get().n,0);
+    assert.ok(oldCode.code);
+    assert.equal(restored.db.prepare('SELECT count(*) AS n FROM credentials WHERE user=?').get(member.session.user).n,0);
+    assert.equal(restored.db.prepare('SELECT count(*) AS n FROM members WHERE user=?').get(member.session.user).n,0);
+    const login=await restored.beginSignIn();
+    const {session}=await restored.signIn({challengeId:login.challengeId,credential:owner.device.authenticate(login.options,f.origin)});
+    assert.equal(restored.account(restored.session(session,'web')).workspaces[0].role,'owner');
+  } finally {restored.close();}
 });
