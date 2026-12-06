@@ -8,6 +8,8 @@
 
 **Stage 3 update, 6 December 2026.** The standalone Apple Silicon application packages the existing local engine and trusted workers behind AppKit and WebKit. The internal candidate adds signed-update verification, recoverable rollback and a separate local profile. [Mac installation and acceptance](MAC-APPLICATION.md)
 
+**Stage 3 closeout and Stage 4 proposal, 6 December 2026.** Matt accepted V2.0.5 for the MacBook cases exercised. The workspace proposal covers a separate passkey and synchronisation pilot for two Macs on the existing host. Architecture approval is pending. [Stage 3 closeout](STAGE-3-CLOSEOUT.md) · [Workspace pilot proposal](STAGE-4A-PROPOSAL.md)
+
 ### Baseline and references
 
 The clean local `codex/mac-usability` tip is `8d7092975eac04649ff6ca1e5838b9a907cf9e76`, descended from trusted-worker acceptance `cea2ced8`. Matt and Architecture confirmed the usability SHA on 5 December. The November handback recorded automated acceptance and left Matt’s Finder check open. I found no separate record of that manual sign-off. GitHub did not have either local Mac branch. The six live Dialogue checkouts included uncommitted work in self-host, Settings and accounts/integration, including application changes and infrastructure notes. Stage 1 branched directly from the clean Mac tip into `codex/v2-foundations`. The other checkouts keep their changes.
