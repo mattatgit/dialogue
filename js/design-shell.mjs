@@ -1,4 +1,4 @@
-export const version = 'V2.0.0-dev';
+export const version = window.dialogueAppVersion ? 'V'+window.dialogueAppVersion : 'V2.0.0-dev';
 export const $ = (selector) => document.querySelector(selector);
 export function node(tag, props = {}, ...children) {
   const e = Object.assign(document.createElement(tag), props);
@@ -44,20 +44,25 @@ export async function nav(box, current, compact = false) {
   }
   if (!compact) {
     const { user } = await api('/api/auth/session');
-    if (user)
+    if (user) {
+      const chip = node('small',{textContent:version});
+      const updateChip = () => {chip.classList.toggle('mac-update-available',window.dialogueUpdate?.phase==='available');};
+      if (window.dialogueAppVersion) {window.addEventListener('dialogue:update',updateChip);updateChip();}
+      const native = Boolean(window.dialogueAppVersion);
       box.append(
         node(
-          'a',
-          { href: '/settings.html', className: 'design-account' },
+          native ? 'div' : 'a',
+          native ? {className:'design-account'} : { href:'/settings.html',className:'design-account' },
           avatar({ name: user.name, avatar: user.avatarUrl }),
           node(
             'span',
             {},
-            node('strong', { textContent: user.name }),
-            node('small', { textContent: version })
+            native ? node('a',{href:'/settings.html',ariaLabel:'Profile settings'},node('strong',{textContent:user.name})) : node('strong', { textContent: user.name }),
+            native ? node('a',{href:'/settings.html#app',ariaLabel:'Application updates'},chip) : chip
           )
         )
       );
+    }
   }
 }
 export function closeMenus() {

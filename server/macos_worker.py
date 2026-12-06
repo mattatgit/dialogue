@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-PYTHON = "/usr/bin/python3"
+PYTHON = sys.executable
 HELPER = str(Path(__file__).resolve())
 DOMAIN = "gui/" + str(os.getuid())
 ID = re.compile(r"dialogue-worker-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.scope\Z")
@@ -169,7 +169,7 @@ def bridge(job, fd, width):
     (job / "nonce").write_bytes(token)
     plist = job / "job.plist"
     plist.write_bytes(plistlib.dumps(dict(Label=label(job), ProgramArguments=[
-        PYTHON, "-I", HELPER, "owner", str(job.parent), job.name, str(width)],
+        PYTHON, "-I", "-B", HELPER, "owner", str(job.parent), job.name, str(width)],
         RunAtLoad=True, KeepAlive=False, AbandonProcessGroup=False, ExitTimeOut=1)))
     # Preserve the directory lock during bootstrap even if the bridge dies.
     result = launch("bootstrap", DOMAIN, str(plist), pass_fds=(fd,))

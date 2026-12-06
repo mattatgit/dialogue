@@ -1,0 +1,166 @@
+"""Build a relocatable arm64 Mac app and drag-to-Applications disk image."""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGES = json.loads((ROOT / "mac/runtimes.json").read_text())
+
+def run(*args, **opts):
+    return subprocess.run(list(map(str,args)), check=True, **opts)
+
+def obtain(name, cache):
+    spec = PACKAGES[name]
+    file = cache / spec["archive"]
+    if not file.is_file():
+        with tempfile.NamedTemporaryFile(dir=cache,delete=False) as temp:
+            pending = Path(temp.name)
+        try:
+            run("/usr/bin/curl","--fail","--location","--retry","2",spec["url"],"-o",pending)
+            verify(pending,spec["sha256"])
+            pending.replace(file)
+        finally:
+            if pending.exists(): pending.unlink()
+    verify(file,spec["sha256"])
+    return file
+
+def verify(file, expected):
+    digest=hashlib.sha256()
+    with file.open("rb") as stream:
+        for chunk in iter(lambda:stream.read(1024*1024), b""): digest.update(chunk)
+    if digest.hexdigest()!=expected: raise ValueError("Runtime checksum mismatch for "+str(file))
+
+def unpack(archive, out, strip=False):
+    out.mkdir(parents=True)
+    run("/usr/bin/tar","-xf",archive,"-C",out,*(["--strip-components","1"] if strip else []))
+
+def build(args):
+    version=args.version
+    if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version): raise ValueError("Use three numeric version components")
+    if bool(args.identity) != bool(args.notary_profile):
+        raise ValueError("A distribution build requires both Developer ID and the notary keychain profile. Omit both for an internal build.")
+    if args.build < 1 or len(base64.b64decode(args.public_key,validate=True))!=32: raise ValueError("Invalid build number or update public key")
+    feed=urlparse(args.feed)
+    if feed.scheme!="https" and not (not args.identity and feed.scheme=="http" and feed.hostname=="127.0.0.1"):
+        raise ValueError("A signed release needs an HTTPS update feed; internal tests may use 127.0.0.1")
+    cache=args.cache.resolve()
+    cache.mkdir(parents=True,exist_ok=True)
+    out=args.out.resolve()
+    out.mkdir(parents=True,exist_ok=True)
+    files={name:obtain(name,cache) for name in PACKAGES}
+    internal=not bool(args.identity)
+    name="Dialogue"
+    tag="Internal" if internal else "Release"
+    if args.acceptance: tag="Acceptance"
+    if args.acceptance and not internal: raise ValueError("The acceptance harness is only available for an ad-hoc candidate")
+    image=out/f"Dialogue-{version}-{tag}-arm64.dmg"
+    if image.exists() or (out/"Dialogue.app").exists(): raise FileExistsError("Choose an unused artifact directory")
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        work=Path(temp)
+        app=work/"Dialogue.app"
+        contents=app/"Contents"
+        resources=contents/"Resources"
+        code=resources/"Application"
+        rt=resources/"Runtime"
+        executable=contents/"MacOS/Dialogue"
+        executable.parent.mkdir(parents=True)
+        code.mkdir(parents=True)
+        for folder in ["assets","css","js","omp","server"]: shutil.copytree(ROOT/folder,code/folder)
+        for fn in ["server.js","design-projects.html","workspace.html","settings.html","index.html","package.json","package-lock.json","LICENSE"]:
+            shutil.copy2(ROOT/fn,code/fn)
+        (code/"mac").mkdir()
+        shutil.copy2(ROOT/"mac/backend.cjs",code/"mac/backend.cjs")
+        unpack(files["node"],rt/"node",True)
+        unpack(files["git"],rt/"git")
+        unpack(files["python"],rt/"python",True)
+        unpack(files["chromium"],rt/"chromium",True)
+        (rt/"bin").mkdir()
+        shutil.copy2(files["omp"],rt/"bin/omp")
+        (rt/"bin/omp").chmod(0o755)
+        shutil.copyfile(ROOT/"mac/git.sh",rt/"bin/git")
+        (rt/"bin/git").chmod(0o755)
+        unpack(files["sparkle"],work/"sparkle")
+        frameworks=contents/"Frameworks"
+        frameworks.mkdir()
+        run("/usr/bin/ditto",work/"sparkle/Sparkle.framework",frameworks/"Sparkle.framework")
+        licenses=resources/"Licenses"; shutil.copytree(ROOT/"mac/licenses",licenses)
+        shutil.copy2(work/"sparkle/LICENSE",licenses/"Sparkle.txt")
+        shutil.copy2(ROOT/"mac/runtimes.json",licenses/"Runtime-sources.json")
+        run(rt/"node/bin/node", rt/"node/lib/node_modules/npm/bin/npm-cli.js","ci","--ignore-scripts","--omit=dev","--prefer-offline","--no-audit","--no-fund","--cache",cache/"npm-cache",cwd=code)
+        # Runtime services occupy the Mac account's private application support directory.
+        info={"CFBundleIdentifier":"studio.idealogue.Dialogue"+("."+tag if internal else ""),
+              "CFBundleName":name,"CFBundleDisplayName":name,"CFBundleExecutable":"Dialogue",
+              "CFBundlePackageType":"APPL","CFBundleVersion":str(args.build),"CFBundleShortVersionString":version,
+              "LSArchitecturePriority":["arm64"],"LSMinimumSystemVersion":"26.0","NSHighResolutionCapable":True,
+              "DialogueProfileName":"Dialogue"+(" "+tag if internal else ""),
+              # WebKit requires an explicit local HTTP exception for the per-preview subdomains.
+              "NSAppTransportSecurity":{"NSAllowsLocalNetworking":True,"NSExceptionDomains":{
+                  "preview.localhost":{"NSIncludesSubdomains":True,"NSExceptionAllowsInsecureHTTPLoads":True}}},
+              "SUFeedURL":args.feed,"SUPublicEDKey":args.public_key,"SUEnableAutomaticChecks":True,
+              "SUAutomaticallyUpdate":False,"SUScheduledCheckInterval":86400,"SUShowReleaseNotes":False}
+        if args.acceptance:
+            root=args.acceptance_root.resolve() if args.acceptance_root else None
+            if not root or not str(root).startswith("/private/tmp/"): raise ValueError("Choose a disposable acceptance root in /private/tmp")
+            info["DialogueAcceptanceRoot"]=str(root)
+        (contents/"Info.plist").write_bytes(plistlib.dumps(info))
+        sources=[ROOT/"mac/main.swift",ROOT/"mac/Updater.swift"]
+        flags=[]
+        if args.acceptance:
+            flags=["-D","DIALOGUE_ACCEPTANCE"]; sources.append(ROOT/"mac/tests/Acceptance.swift")
+        run("/usr/bin/xcrun","swiftc","-O","-target","arm64-apple-macos26.0","-module-cache-path",cache/"swift-modules","-F",frameworks,
+            "-Xlinker","-rpath","-Xlinker","@executable_path/../Frameworks",*flags,*sources,"-o",executable)
+        sign_bundle(app,args.identity)
+        run("/usr/bin/codesign","--verify","--deep","--strict",app)
+        stage=work/"image"; stage.mkdir()
+        app.rename(stage/app.name)
+        (stage/"Applications").symlink_to("/Applications")
+        run("/usr/bin/hdiutil","create","-quiet","-fs","HFS+","-format","UDZO","-volname","Dialogue "+version+" "+tag,"-srcfolder",stage,work/"candidate.dmg")
+        if args.identity:
+            run("/usr/bin/codesign","--sign",args.identity,"--timestamp",work/"candidate.dmg")
+            if args.notary_profile:
+                run("/usr/bin/xcrun","notarytool","submit",work/"candidate.dmg","--keychain-profile",args.notary_profile,"--wait")
+                run("/usr/bin/xcrun","stapler","staple",work/"candidate.dmg")
+                run("/usr/bin/xcrun","stapler","validate",work/"candidate.dmg")
+        (stage/app.name).rename(out/app.name)
+        (work/"candidate.dmg").rename(image)
+        print(image,flush=True)
+
+def sign_bundle(app,identity):
+    if not identity:
+        run("/usr/bin/codesign","--force","--sign","-",app)
+        return
+    # Inside-out signing keeps nested frameworks and helpers valid. Give JIT
+    # entitlements only to runtimes which execute JavaScript.
+    for relative in sorted(app.rglob("*"), key=lambda p:len(p.parts),reverse=True):
+        if relative.is_symlink(): continue
+        bundle=relative.is_dir() and relative.suffix in [".app",".framework",".xpc",".bundle"]
+        if not bundle:
+            if not relative.is_file(): continue
+            with relative.open("rb") as f: mach=f.read(4)
+            if mach not in [bytes.fromhex(x) for x in ["cffaedfe","cafebabe","cafebabf","feedfacf"]]: continue
+        ent=["--entitlements",ROOT/"mac/jit.plist"] if relative.name in ["node","omp","chrome-headless-shell"] else []
+        if not ent and "Sparkle.framework" in relative.parts:
+            ent=["--preserve-metadata=identifier,entitlements"]
+        run("/usr/bin/codesign","--force","--timestamp","--options","runtime","--sign",identity,*ent,relative)
+    run("/usr/bin/codesign","--force","--timestamp","--options","runtime","--sign",identity,app)
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version",default="2.0.0")
+    parser.add_argument("--build",type=int,default=20000)
+    for key in ["cache","out"]: parser.add_argument("--"+key,type=Path,required=True)
+    for key in ["public-key","feed"]: parser.add_argument("--"+key,required=True)
+    parser.add_argument("--identity")
+    parser.add_argument("--notary-profile")
+    parser.add_argument("--acceptance",action="store_true")
+    parser.add_argument("--acceptance-root",type=Path)
+    build(parser.parse_args())

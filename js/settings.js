@@ -128,12 +128,20 @@ async function init() {
     const {nav,node:make,version}=await import('./design-shell.mjs');
     const side=make('nav',{className:'design-nav',ariaLabel:'Navigation'});document.body.append(side);await nav(side,'settings');
     document.body.classList.add('design-settings');
-    const section=make('section',{className:'settings-section'},make('h2',{textContent:'App'}),make('div',{className:'settings-row-card'},make('span',{textContent:'Dialogue '+version+' is installed'}),make('button',{type:'button',disabled:true,textContent:'Update unavailable'})));
+    if(window.dialogueAppVersion) {
+      $('.settings-passkey-row').hidden=true;
+      $('[data-sign-out]').hidden=true;
+      $('#members .section-manager').hidden=true;
+      $('#account-title').textContent='Profile';
+    }
+    const updateRow=window.dialogueAppVersion ? (await import('./mac-update.mjs')).updateRow(make) : make('div',{className:'settings-row-card'},make('span',{textContent:'Dialogue '+version+' is installed'}),make('button',{type:'button',disabled:true,textContent:'Update unavailable'}));
+    const section=make('section',{className:'settings-section',id:'app'},make('h2',{textContent:'App'}),updateRow);
     $('#members').before(section);
+    if(location.hash==='#app')requestAnimationFrame(()=>section.scrollIntoView({block:'center'}));
     $('#members').append(make('div',{className:'settings-row-card'},make('span',{textContent:'Invite someone to Dialogue'}),make('button',{type:'button',disabled:true,textContent:'Invite unavailable'})));
     $('#account-email').remove();document.querySelector('label[for=account-email]')?.remove();
   }
-  bindProfile();providerState={disconnected:true,model:null};$('[data-settings-providers]').replaceChildren(...popular.map(([id,name,icon])=>providerRow({id,name,available:false},icon)));await Promise.all([renderPasskeys(),renderMembers(),refreshConnection()]);
+  bindProfile();providerState={disconnected:true,model:null};$('[data-settings-providers]').replaceChildren(...popular.map(([id,name,icon])=>providerRow({id,name,available:false},icon)));await Promise.all([window.dialogueAppVersion ? undefined : renderPasskeys(),renderMembers(),refreshConnection()]);
   $('[data-check-connection]').addEventListener('click',e=>act(e.currentTarget,async()=>{await api('/api/agent/check','POST');await refreshConnection();}));
   const menu=$('[data-profile-menu]'),profile=$('[data-profile-button]');const close=()=>{menu.hidden=true;profile.setAttribute('aria-expanded','false');};
   profile.addEventListener('click',()=>{menu.hidden=!menu.hidden;profile.setAttribute('aria-expanded',String(!menu.hidden));});

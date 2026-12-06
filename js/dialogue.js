@@ -47,7 +47,7 @@
 
   const gridForm = document.querySelector('[data-grid-settings]');
   if (gridForm) {
-    import('./review-preferences.mjs').then(({ readGrid, writeGrid, preferencesPersisted }) => {
+    import('./review-preferences.mjs').then(({ readGrid, writeGrid, preferencesPersisted, preferencesSaved }) => {
       const color = gridForm.elements.gridColor;
       const size = gridForm.elements.gridSize;
       const opacity = gridForm.elements.gridOpacity;
@@ -62,12 +62,13 @@
         const swatch=gridForm.querySelector('[data-grid-swatch]');if(swatch)swatch.style.backgroundColor=grid.color;
       };
       gridForm.addEventListener('submit', (event) => event.preventDefault());
-      gridForm.addEventListener('change', () => {
+      gridForm.addEventListener('change', async () => {
         if (!gridForm.reportValidity()) return;
         const grid = writeGrid({ ...readGrid(), color: color.value, size: Number(size.value), opacity: Number(opacity.value) });
         label.textContent = grid.color;
         const swatch=gridForm.querySelector('[data-grid-swatch]');if(swatch)swatch.style.backgroundColor=grid.color;
-        status.textContent = preferencesPersisted() ? 'Grid preferences saved in this browser.' : 'Browser storage is unavailable. Changes apply only in this session.';
+        await preferencesSaved();
+        status.textContent = preferencesPersisted() ? (window.dialogueAppVersion ? 'Grid preferences saved on this Mac.' : 'Grid preferences saved in this browser.') : 'Grid preferences could not be saved.';
       });
       window.addEventListener('storage', paint);
       paint();

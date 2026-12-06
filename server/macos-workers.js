@@ -6,7 +6,7 @@ const { promisify } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const { WorkerError } = require('./workers.js');
 const exec = promisify(execFile);
-const python = '/usr/bin/python3';
+const python = process.env.DIALOGUE_NATIVE_VERSION ? path.resolve(__dirname, '../../Runtime/python/bin/python3') : '/usr/bin/python3';
 const helper = path.join(__dirname, 'macos_worker.py');
 const helperEnv = { PATH: '/usr/bin:/bin', LANG: 'C' };
 
@@ -134,7 +134,7 @@ class MacWorkers {
     catch (error) { this.close(); throw error; }
   }
   invoke(role, ...args) {
-    return exec(python, ['-I',helper,role,this.root,...args], {env:helperEnv, timeout:12000});
+    return exec(python, ['-I','-B',helper,role,this.root,...args], {env:helperEnv, timeout:12000});
   }
   spawn(bin,args,options,id) {
     const io = Array.isArray(options.stdio) ? [...options.stdio] : Array(3).fill(options.stdio || 'pipe');
@@ -143,7 +143,7 @@ class MacWorkers {
     if (Buffer.byteLength(request) > 8 * 1024 * 1024) throw new WorkerError('The Mac worker request exceeds 8 MiB.');
     const job = path.join(this.root,id);
     fs.mkdirSync(job, {mode:0o700});
-    const child = spawn(python, ['-I',helper,'bridge',this.root,id,String(leaseIndex)], {env:helperEnv, stdio:[...io,'pipe'], detached:true});
+    const child = spawn(python, ['-I','-B',helper,'bridge',this.root,id,String(leaseIndex)], {env:helperEnv, stdio:[...io,'pipe'], detached:true});
     const lease = child.stdio[leaseIndex];
     lease.on('error', () => {}); // A closing owner can race cancellation.
     lease.write(request);

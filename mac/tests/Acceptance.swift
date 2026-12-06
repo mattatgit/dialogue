@@ -1,0 +1,73 @@
+// Included only in the uniquely identified QA bundle. The normal candidate has
+// no test commands, environment overrides or filesystem-to-WebKit interface.
+import AppKit
+import WebKit
+
+// The QA bundle records the result of clicking a known disposable prototype.
+@MainActor func observeAcceptancePreview(_ configuration: WKWebViewConfiguration) {
+    let probe = """
+    if (window === top) {
+      addEventListener('message', e => {
+        if (e.data?.dialogueQA === 'frame-state') document.documentElement.dataset.qaFrame = e.data.label;
+        if (e.source === document.querySelector('iframe')?.contentWindow && e.data?.dialogueQA === 'managed-button') {
+          document.documentElement.dataset.qaManaged = e.data.label;
+        }
+      });
+    } else if (location.hostname.endsWith('.preview.localhost')) {
+      parent.postMessage({dialogueQA:'frame-state',label:document.title+' '+document.body?.innerText.slice(0,75)}, '*');
+      const button = document.querySelector('button');
+      if (document.querySelector('h1')?.textContent === 'Managed dock' && button) {
+        button.click(); parent.postMessage({dialogueQA:'managed-button',label:button.textContent}, '*');
+      }
+    }
+    """
+    configuration.userContentController.addUserScript(WKUserScript(source:probe,injectionTime:.atDocumentEnd,forMainFrameOnly:false))
+}
+
+@MainActor private var observing = false
+
+@MainActor func runAcceptance(view: WKWebView,origin: URL,support: URL,version: String) {
+    guard !observing else {return}; observing = true
+    Task {
+        let commandFile = support.appendingPathComponent("test-command.json")
+        let reportFile = support.appendingPathComponent("native-status.json")
+        var last: [String:String] = [:]
+        var phases: [String] = []
+        var initiated = false
+        while true {
+            try? await Task.sleep(for:.milliseconds(250))
+            guard let url = view.url, url.host == origin.host, url.port == origin.port else {continue}
+            do {
+                let page = try await view.evaluateJavaScript("""
+                  (()=>({path:location.pathname,version:window.dialogueAppVersion||'',phase:window.dialogueUpdate?.phase||'',
+                    detail:window.dialogueUpdate?.text||'',project:document.querySelector('.design-tile')?.innerText||'',
+                    managed:document.documentElement.dataset.qaManaged||'',frame:document.documentElement.dataset.qaFrame||'',
+                    editor:document.body.className, ready:String(window.DialogueWorkspace?.ready??''), load:document.querySelector('[data-load-state]')?.innerText||'',
+                    embedded:String(!!document.querySelector('iframe')?.getAttribute('src')),chip:document.querySelector('.design-account small')?.textContent||''}))()
+                  """) as? [String:String] ?? [:]
+                let command = (try? JSONDecoder().decode([String:String].self,from:Data(contentsOf:commandFile))) ?? [:]
+                if let phase = page["phase"], phases.last != phase {phases.append(phase)}
+                if page != last {
+                    var report: [String:Any] = page;report["phases"]=phases;report["process"]=ProcessInfo.processInfo.processIdentifier
+                    try JSONSerialization.data(withJSONObject:report).write(to:reportFile,options:.atomic)
+                    last=page
+                }
+                guard command["version"] == version else {continue}
+                if command["operation"] == "editor", page["path"] == "/projects.html" {
+                    _ = try await view.evaluateJavaScript("document.querySelector('.design-tile a')?.click();true")
+                }
+                if command["operation"] == "quit" { NSApp.terminate(nil);return }
+                if command["operation"] == "update" {
+                    if page["path"] != "/settings.html" {
+                        view.load(URLRequest(url:origin.appendingPathComponent("settings.html"))); continue
+                    }
+                    let ready = try await view.evaluateJavaScript("!!document.querySelector('.mac-update-row button:not(:disabled)')") as? Bool
+                    if ready == true, page["phase"] == "available" || (!initiated && ["idle","current","failure"].contains(page["phase"] ?? "")) {
+                        initiated=true
+                        _ = try await view.evaluateJavaScript("document.querySelector('.mac-update-row button').click();true")
+                    }
+                }
+            } catch { continue }
+        }
+    }
+}

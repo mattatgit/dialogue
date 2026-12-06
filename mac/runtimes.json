@@ -1,0 +1,38 @@
+{
+  "node": {
+    "archive": "node.tar.gz",
+    "version": "24.20.0",
+    "url": "https://nodejs.org/dist/v24.20.0/node-v24.20.0-darwin-arm64.tar.gz",
+    "sha256": "40e5607e5ecb3db9192723776da2d75d966260fc74a7a9e731c1bd67dda96bc8"
+  },
+  "omp": {
+    "archive": "omp",
+    "version": "19.2.1",
+    "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.2.1/omp-darwin-arm64",
+    "sha256": "43943119837612b2da72250ab7efe22ff8ca239eabebd4f702f34e3a144fdd3d"
+  },
+  "git": {
+    "archive": "git.tar.gz",
+    "version": "2.56.1",
+    "url": "https://github.com/desktop/dugite-native/releases/download/v2.56.1/dugite-native-v2.56.1-238326e-macOS-arm64.tar.gz",
+    "sha256": "a882ec6882416b57d212a22bac845ae27944f96cf73453a864f6a12c17863a79"
+  },
+  "python": {
+    "archive": "python.tar.gz",
+    "version": "3.13.18",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "sha256": "268742d897c489ab565f7d6d00079ddf27cf5960abae4901dfb9abe51a774474"
+  },
+  "chromium": {
+    "archive": "chrome.zip",
+    "version": "153.0.8010.12",
+    "url": "https://storage.googleapis.com/chrome-for-testing-public/153.0.8010.12/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+    "sha256": "89d80a6d26ccd0ccfd51e22d9e1297283862af2b0cd91dce07459b35ca0059f2"
+  },
+  "sparkle": {
+    "archive": "sparkle.tar.xz",
+    "version": "2.10.1",
+    "url": "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz",
+    "sha256": "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
+  }
+}

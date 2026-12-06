@@ -1,6 +1,7 @@
 const { AccountError } = require('./accounts.js');
 
-function accountHttp({ accounts, localDesign = false, readJson, sendJson, onRevoke = () => {}, onRelease = async () => {} }) {
+function accountHttp({ accounts, localDesign = false, nativeApp = false, readJson, sendJson, onRevoke = () => {}, onRelease = async () => {} }) {
+  if (nativeApp) accounts.db.exec('CREATE TABLE IF NOT EXISTS local_grid (user_id TEXT PRIMARY KEY, settings TEXT NOT NULL)');
   const finish = async (req, res, raw) => {
     const previous = accounts.identity(req);
     if (previous) { accounts.logout(previous); await onRevoke(previous.user.id, previous.session.hash); }
@@ -16,8 +17,8 @@ function accountHttp({ accounts, localDesign = false, readJson, sendJson, onRevo
     if (route === '/api/auth/session' && req.method === 'GET') {
       const identity = accounts.identity(req);
       sendJson(res, 200, { user: identity?.user || null, workspace: identity?.workspace || null,
-        development: accounts.config.mode === 'development',
-        ...(accounts.config.mode === 'development' ? { developmentAccounts: accounts.members().map(m => localDesign ? {id:m.id,name:m.name} : { email: m.email, name: m.name }) } : {}) });
+        development: !nativeApp && accounts.config.mode === 'development',
+        ...(!nativeApp && accounts.config.mode === 'development' ? { developmentAccounts: accounts.members().map(m => localDesign ? {id:m.id,name:m.name} : { email: m.email, name: m.name }) } : {}) });
       return true;
     }
     if (route === '/api/auth/email/start' && req.method === 'POST') {
@@ -42,6 +43,19 @@ function accountHttp({ accounts, localDesign = false, readJson, sendJson, onRevo
       await finish(req, res, accounts.developmentSession(localDesign ? accounts.user(person.id || '')?.email : person.email)); return true;
     }
     const identity = accounts.requireIdentity(req);
+    if (nativeApp && route === '/api/account/grid' && ['GET','PUT'].includes(req.method)) {
+      const { gridSettings } = await import('../js/review-model.mjs');
+      const id = identity.user.id;
+      let grid;
+      if (req.method === 'PUT') {
+        grid = gridSettings((await readJson(req,2048)) || {});
+        accounts.db.prepare('INSERT OR REPLACE INTO local_grid VALUES (?,?)').run(id,JSON.stringify(grid));
+      } else {
+        const saved = accounts.db.prepare('SELECT settings FROM local_grid WHERE user_id=?').get(id);
+        grid = gridSettings(saved ? JSON.parse(saved.settings) : {});
+      }
+      sendJson(res,200,grid); return true;
+    }
     if (route === '/api/auth/logout' && req.method === 'POST') {
       accounts.logout(identity); await onRevoke(identity.user.id, identity.session.hash);
       res.setHeader('Set-Cookie', accounts.cookie('', true)); sendJson(res, 200, { signedOut: true }); return true;

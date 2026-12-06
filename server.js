@@ -39,6 +39,8 @@ const ROOT = __dirname;
 const localV2 = process.env.DIALOGUE_LOCAL_V2 === '1';
 if (localV2 && (process.env.DIALOGUE_WORKER_MODE !== 'macos-trusted' || !process.env.DIALOGUE_DATA))
   throw Error('Local V2 requires a dedicated data directory and trusted Mac workers.');
+const nativeVersion = process.env.DIALOGUE_NATIVE_VERSION;
+if (nativeVersion && (!localV2 || !/^\d+\.\d+\.\d+$/.test(nativeVersion))) throw Error('Invalid native app profile.');
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 4173);
 fs.mkdirSync(path.resolve(process.env.DIALOGUE_DATA || path.join(ROOT, '.dialogue-data')), { recursive: true, mode: 0o700 });
@@ -155,7 +157,7 @@ function trackConnection(identity, stream) {
   timer.unref();
   stream.once('close', () => { clearInterval(timer); accountConnections.delete(entry); });
 }
-const handleAccounts = accountHttp({ accounts, localDesign:localV2, readJson: readJsonBody, sendJson,
+const handleAccounts = accountHttp({ accounts, nativeApp:Boolean(nativeVersion), localDesign:localV2, readJson: readJsonBody, sendJson,
   onRevoke: async (userId, sessionHash, copies = []) => {
     for (const entry of accountConnections) if (entry.identity.user.id === userId && (!sessionHash || entry.identity.session.hash === sessionHash)) entry.stream.destroy();
     for (const [id, identity] of previewSessions) if (identity.user.id === userId && (!sessionHash || identity.session.hash === sessionHash)) { proxy.unregister(id); previewSessions.delete(id); }
@@ -1057,6 +1059,7 @@ async function requestHandler(req, res) {
       return;
     }
     if (design && (/^\/api\/auth\/email\//.test(url.pathname) || /^\/api\/account\/editing/.test(url.pathname) || (req.method !== 'GET' && /^\/api\/account\/members/.test(url.pathname)))) throw new AccountError(404,'This workspace action is unavailable in local V2.');
+    if (nativeVersion && url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/auth/session') throw new AccountError(404,'Use the local application to open this workspace.');
     if (await handleAccounts(req, res, url)) return;
 
     // Agent Figma URLs are existing short-lived capabilities scoped to one
@@ -1183,6 +1186,10 @@ async function shutdown() {
   accounts.close();
   process.exit(0);
 }
+if (nativeVersion) {
+  process.stdin.resume();
+  process.stdin.once('end', shutdown);
+}
 if (launchId) {
   process.once('disconnect', shutdown);
   if (!process.connected) void shutdown();
@@ -1198,11 +1205,18 @@ const initialize = async () => {
 initialize()
   .then(() => {
     server.listen(PORT, HOST, () => {
+      if (nativeVersion) {
+        accounts.db.prepare('DELETE FROM sessions').run();
+        const cookie = accounts.developmentSession(accounts.config.ownerEmail);
+        process.stdout.write(JSON.stringify({origin:accountsConfig.origin,cookie,version:nativeVersion})+'\n');
+      }
       console.log(`Dialogue local server running at http://${HOST}:${PORT}`);
       console.log(`Data directory: ${DATA_ROOT}`);
     });
-    // Non-blocking: the UI shows "checking" until the first result lands.
-    agentAuth.check().then((status) => {
+    // A Mac can reopen a verified design offline. A provider probe shares the
+    // heavy worker slot with dependency setup. Check on connect, request or an
+    // explicit Settings check so an offline provider cannot block that preview.
+    if (!nativeVersion) agentAuth.check().then((status) => {
       if (!status.ready) console.log(`AI model not ready (${status.reason}): ${status.detail.split('\n')[0]}`);
     }).catch((error) => console.error(error));
     // Setups interrupted by a restart, or still waiting, start again.

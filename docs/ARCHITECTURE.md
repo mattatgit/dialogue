@@ -6,6 +6,8 @@
 
 **Stage 2 update.** Matt and Architecture approved the foundations and the local design milestone. The accepted AppKit/WebKit gate led to explicit browser output, project-specific worker environments and verified passive viewing. The local V2 implementation, review launcher and acceptance evidence are ready for design review. [Original gate](MACOS-WEBKIT-GATE.md) · [Stage 2 handback and screenshots](LOCAL-DESIGN-ACCEPTANCE.md)
 
+**Stage 3 update, 6 December 2026.** The standalone Apple Silicon application packages the existing local engine and trusted workers behind AppKit and WebKit. The internal candidate adds signed-update verification, recoverable rollback and a separate local profile. [Mac installation and acceptance](MAC-APPLICATION.md)
+
 ### Baseline and references
 
 The clean local `codex/mac-usability` tip is `8d7092975eac04649ff6ca1e5838b9a907cf9e76`, descended from trusted-worker acceptance `cea2ced8`. Matt and Architecture confirmed the usability SHA on 5 December. The November handback recorded automated acceptance and left Matt’s Finder check open. I found no separate record of that manual sign-off. GitHub did not have either local Mac branch. The six live Dialogue checkouts included uncommitted work in self-host, Settings and accounts/integration, including application changes and infrastructure notes. Stage 1 branched directly from the clean Mac tip into `codex/v2-foundations`. The other checkouts keep their changes.
