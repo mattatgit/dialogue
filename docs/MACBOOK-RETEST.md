@@ -2,6 +2,25 @@
 
 ## Current candidate · V2.0.5 (20006)
 
+### Focused MacBook retest, 6 December 2026
+
+**Matt accepted V2.0.5, build 20006, for every case he exercised on his MacBook.** The installer came from commit `1b9c164c793e38d2fb19a1487c290cdee5c35d94`. Install verified that the office installer and its Dropbox copy matched SHA-256 `3fb44d763aa797ad4990a66ef6c901ede2b546ff86b45f4854c70c93b768680b` (402,351,870 bytes). Matt confirmed installation. The installed bundle version was not independently inspected on the laptop.
+
+| Matt checked | Observed result |
+| --- | --- |
+| Reopen after replacing the app | The prototype, conversation, avatar and connected GPT-6.2 Sol selection were present. |
+| Foreground window controls and project tiles | The native symbols appeared on hover and cleared on exit. Tiles grew slightly, showed a soft shadow and returned to their resting appearance. |
+| Projects → Settings → Projects | Both transitions were clean. The Settings heading stayed out of the top bar and the account block stayed in place. |
+| Add and remove an image | Selecting an image in the native chooser produced a recognisable thumbnail. The × removed it. |
+| Select and Area comments | The selected headline and the content inside a large marked area stayed visible while commenting. Matt did not record whether the large Area used the sidebar. |
+| Existing conversation and Settings | Dialogue replies were pale blue, user messages were neutral and the saved avatar was fully opaque. Username showed the caret. The model dropdown showed hover feedback and opened and dismissed without a blue ring. |
+
+Build’s 216 passing automated tests and packaged fixture checks are recorded separately. Matt’s retest used the existing conversation and avatar without submitting a new model request. Live progress, stop/retry, History Restore and provider interpretation of attachments remain outside this manual result. Earlier MacBook passes for the app icon, editor navigation, History bounds and Settings scrolling still stand.
+
+**Future polish.** Matt wants staged attachments to use Centaur’s established visual treatment. The picker, thumbnail and removal flow passed. The online update feed, signing and clean-machine distribution checks remain separate work. This acceptance covers the focused internal candidate.
+
+### Retest procedure
+
 1. Quit Dialogue. Open **Dialogue-2.0.5-Internal-arm64.dmg**, drag Dialogue into Applications, choose **Replace**, then reopen it.
 2. Hover over each traffic light. All three native symbols should appear together and clear when you move away. Try once with Dialogue in front and again after clicking another window. Check that the controls still work at their familiar positions.
 3. In Projects, move over a tile and then its neighbour. The hovered tile should grow about 3% and show a soft shadow. With Reduce Motion enabled, only the shadow should change. The tile and its menu should both still open.
