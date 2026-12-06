@@ -43,6 +43,26 @@ def unpack(archive, out, strip=False):
     out.mkdir(parents=True)
     run("/usr/bin/tar","-xf",archive,"-C",out,*(["--strip-components","1"] if strip else []))
 
+def build_icon(chromium, work, resources):
+    # Use the packaged browser to preserve the SVG filters, masks and transparent corners.
+    master = work / "Dialogue.png"
+    run(chromium, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+        "--force-device-scale-factor=1", "--window-size=1024,1024", "--default-background-color=00000000",
+        f"--user-data-dir={work / 'icon-renderer'}", f"--screenshot={master}",
+        (ROOT / "mac/Dialogue_App_icon.svg").as_uri(), timeout=60)
+    iconset = work / "Dialogue.iconset"
+    iconset.mkdir()
+    for points in (16, 32, 128, 256, 512):
+        for scale in (1, 2):
+            pixels = points * scale
+            suffix = "@2x" if scale == 2 else ""
+            target = iconset / f"icon_{points}x{points}{suffix}.png"
+            if pixels == 1024:
+                shutil.copyfile(master, target)
+            else:
+                run("/usr/bin/sips", "-z", pixels, pixels, master, "--out", target, stdout=subprocess.DEVNULL)
+    run("/usr/bin/iconutil", "-c", "icns", iconset, "-o", resources / "Dialogue.icns")
+
 def build(args):
     version=args.version
     if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version): raise ValueError("Use three numeric version components")
@@ -83,6 +103,7 @@ def build(args):
         unpack(files["git"],rt/"git")
         unpack(files["python"],rt/"python",True)
         unpack(files["chromium"],rt/"chromium",True)
+        build_icon(rt/"chromium/chrome-headless-shell",work,resources)
         (rt/"bin").mkdir()
         shutil.copy2(files["omp"],rt/"bin/omp")
         (rt/"bin/omp").chmod(0o755)
@@ -99,6 +120,7 @@ def build(args):
         # Runtime services occupy the Mac account's private application support directory.
         info={"CFBundleIdentifier":"studio.idealogue.Dialogue"+("."+tag if internal else ""),
               "CFBundleName":name,"CFBundleDisplayName":name,"CFBundleExecutable":"Dialogue",
+              "CFBundleIconFile":"Dialogue.icns",
               "CFBundlePackageType":"APPL","CFBundleVersion":str(args.build),"CFBundleShortVersionString":version,
               "LSArchitecturePriority":["arm64"],"LSMinimumSystemVersion":"26.0","NSHighResolutionCapable":True,
               "DialogueProfileName":"Dialogue"+(" "+tag if internal else ""),

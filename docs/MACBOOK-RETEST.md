@@ -1,6 +1,16 @@
 # MacBook acceptance and Stage 3 retest
 
-## Current candidate · V2.0.3 (20004)
+## Current candidate · V2.0.4 (20005)
+
+Quit Dialogue, open **Dialogue-2.0.4-Internal-arm64.dmg**, drag **Dialogue** into **Applications** and choose **Replace**. Look for Matt’s new icon in Applications, in the Dock while Dialogue is running, and under **Dialogue → About Dialogue**. Then continue with steps 2–4 of the V2.0.3 MacBook checklist below.
+
+The build renders the original SVG with the bundled Chromium, generates the ten standard and Retina icon representations, and registers the resulting native resource before signing. The 1024 px image extracted from the installer matched the source render pixel-for-pixel, including its transparent corners. Finder’s icon service, the running application and About Dialogue resolved the new artwork. macOS supplied its standard presentation in each case.
+
+The internal disk image and installed bundle passed verification. All 216 application tests passed with zero skipped. The installed app and the previous V2.0.3 app each reopened the same disposable project, conversation and fixture connection. The two bundles have identical web application files, profile name, bundle identity and update settings.
+
+Installer size is 403,098,520 bytes. SHA-256 `efa29bcd607317365b962cb1c36ebbd949c541c6639cc410043ed0d72388048c`.
+
+## Previous candidate · V2.0.3 (20004)
 
 This internal build follows Matt’s MacBook retest of V2.0.2 at `d8c42c7399e7752ad9381e56b29ec202e08b1cd0`.
 
