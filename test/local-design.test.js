@@ -59,7 +59,10 @@ test(
     project = (await s.call(base)).project;
     const two = project.latest;
     assert.notEqual(one, two);
-    await edit(base, { feedback: 'Introduce a failed build' });
+    const broken = await edit(base, { feedback: 'Introduce a failed build' });
+    assert.equal(broken.status, 'failed');
+    assert.equal(broken.reply, null);
+    assert.match(broken.error, /draft was saved/i);
     project = (await s.call(base)).project;
     assert.equal(project.latest, two);
     assert.equal(project.history.at(-1).state, 'failed');

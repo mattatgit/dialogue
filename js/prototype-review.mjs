@@ -33,6 +33,8 @@ export function setDesignViewport(size, isWebsite) {
 let viewScroll = { x: 0, y: 0 };
 let grid = readGrid(), origin = { x: 0, y: 0 }, rootRadius = {}, geometry, mode = 'test', tool = 'area';
 let active = null, requests = [], activity = null, historyWorkspaceId = null, anchor = null, drag = null, figmaUrl = null;
+let pendingSubmission = null, stopAfterReceipt = false, currentActor;
+window.DialogueAccountReady?.then(session => { currentActor = session?.user; });
 let toastTimer, hoverPending = false, annotationFigmaUrl = null;
 let viewedSnapshot = null, attachedFiles = [], submitting = false, addingFiles = false, followsLatest = true, toolChosen = false;
 const messageScroll = $('.conversation-messages');
@@ -45,6 +47,7 @@ function showCompletion(previous, current) {
   if (!previous?.some(request => request.id === current.id && request.status === 'running') ||
       current.status !== 'completed' || completionTransitions.has(current.id)) return;
   completionTransitions.add(current.id);
+  if (localDesign) dispatchEvent(new Event('dialogue:request-completed'));
   setTimeout(() => { completionTransitions.delete(current.id); renderHistory(); }, 1100);
 }
 
@@ -212,7 +215,7 @@ function resetSendState(button = send) {
 }
 function updateComposerState() {
   if (composer.hidden) return;
-  const busy = requests.some(r => r.status === 'running');
+  const busy = !!pendingSubmission || requests.some(r => r.status === 'running');
   composer.dataset.state = feedback.value ? 'typing' : document.activeElement === feedback ? 'focused' : 'default';
   send.disabled = submitting || addingFiles || busy || !!viewedSnapshot || !active?.terminal || !feedback.value.trim();
   feedback.disabled = submitting || !!viewedSnapshot || !active?.terminal;
@@ -300,7 +303,7 @@ function scheduleRefresh() {
     refreshTimer = null;
     try { await refreshActivity(); } catch { /* Keep the visible status; try again while running. */ }
     scheduleRefresh();
-  }, 3000);
+  }, localDesign ? 400 : 3000);
 }
 function upsertRequest(request) {
   if (!request || request.workspaceId !== historyWorkspaceId || typeof request.id !== 'string') return;
@@ -324,11 +327,38 @@ async function refreshActivity() {
   if (historyWorkspaceId !== id || sequence !== activitySequence) return;
   if (!saved.draft || !Array.isArray(saved.edits) || !Array.isArray(saved.versions) || !Array.isArray(saved.requests))
     throw new Error('Invalid activity response.');
+  if (localDesign && pendingSubmission && saved.requests.some(r=>r.clientRequestId === pendingSubmission.id)) pendingSubmission = null;
+  if (localDesign && activity && patchLiveConversation(saved.requests)) {
+    activity = saved;
+    requests = saved.requests;
+    scheduleRefresh();
+    return;
+  }
   activity = saved;
   for (const request of saved.requests) showCompletion(requests, request);
   requests = saved.requests;
   renderHistory();
   scheduleRefresh();
+}
+// Polling transports observed events. Change only the current caption and answer
+// so the working avatar, keyboard focus and earlier messages remain in place.
+function patchLiveConversation(next) {
+  if (next.length !== requests.length) return false;
+  const stable = ({workingDetail, liveReply, ...record}) => record;
+  if (next.some((r,i) => JSON.stringify(stable(r)) !== JSON.stringify(stable(requests[i])))) return false;
+  for (const r of next) {
+    if (r.status !== 'running') continue;
+    const card = cards.querySelector('[data-message-reply="'+CSS.escape(r.id)+'"]');
+    if (!card) return false;
+    const caption = card.querySelector('[role=status]'), prose = card.querySelector('[data-live-reply]');
+    if (!caption || !prose) return false;
+    if (caption.textContent !== r.workingDetail) caption.textContent = r.workingDetail;
+    if (prose.textContent !== (r.liveReply || '')) {
+      prose.textContent = r.liveReply || '';
+      if (followsLatest) messageScroll.scrollTop = messageScroll.scrollHeight;
+    }
+  }
+  return true;
 }
 function renderHistory() {
   const oldTop = messageScroll.scrollTop;
@@ -336,7 +366,7 @@ function renderHistory() {
   const focusPreview = cards.contains(document.activeElement) ? document.activeElement?.dataset.previewId : null;
   const atBottom = messageScroll.scrollHeight - oldTop - messageScroll.clientHeight < 48;
   const initial = !cards.children.length;
-  const ordered = [...requests, ...(activity?.versions || []).map(v => ({ ...v, versionEvent: true }))].sort((a,b) => (Date.parse(a.createdAt)||0) - (Date.parse(b.createdAt)||0));
+  const ordered = [...requests, ...(pendingSubmission ? [pendingSubmission] : []), ...(activity?.versions || []).map(v => ({ ...v, versionEvent: true }))].sort((a,b) => (Date.parse(a.createdAt)||0) - (Date.parse(b.createdAt)||0));
   cards.innerHTML = ordered.map(request => {
     if (request.versionEvent) {
       const link = /^[a-f0-9]{40}$/.test(request.sha || '') ? `<button type="button" class="message-view-build" data-preview-id="${request.sha}" data-preview-label="${esc(request.label)}">View build<span aria-hidden="true"><img src="assets/conversation-build-arrow.svg" alt=""></span></button>` : '';
@@ -345,7 +375,8 @@ function renderHistory() {
     const name = request.actor?.name || 'Member';
     const label = { selection: 'Selection', area: 'Area', arrow: 'Arrow' }[request.anchor?.type] || 'Prompt';
     const initials = name.trim().split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase();
-    const files = (request.attachments || []).map((f,i) => `<a class="message-file" href="${localDesign ? designApi()+'/attachment/'+request.id+'/'+i : '/api/workspaces/'+historyWorkspaceId+'/requests/'+request.id+'/attachments/'+i}" download>${localDesign && /\.(?:png|jpe?g|webp)$/i.test(f.name)?'<img class="design-image" alt="" src="'+designApi()+'/image/'+request.id+'/'+i+'">':''}${esc(f.name)}</a>`).join('');
+    const pendingFiles = request === pendingSubmission ? (request.files || []).map(f=>'<span class="message-file">'+esc(f.name)+'</span>').join('') : '';
+    const files = pendingFiles + (request.attachments || []).map((f,i) => `<a class="message-file" href="${localDesign ? designApi()+'/attachment/'+request.id+'/'+i : '/api/workspaces/'+historyWorkspaceId+'/requests/'+request.id+'/attachments/'+i}" download>${localDesign && /\.(?:png|jpe?g|webp)$/i.test(f.name)?'<img class="design-image" alt="" src="'+designApi()+'/image/'+request.id+'/'+i+'">':''}${esc(f.name)}</a>`).join('');
     const figma = request.figmaUrl ? `<a class="message-file" href="${esc(request.figmaUrl)}" target="_blank" rel="noopener noreferrer"><img src="assets/conversation-figma.svg" alt="">${esc(request.figmaLabel || parseFigmaLink(request.figmaUrl)?.label || 'Figma design')}</a>` : '';
     const user = `<article class="conversation-message is-user" data-message-user="${esc(request.id)}"><header><span class="message-avatar" aria-hidden="true">${request.actor?.avatarUrl ? `<img class="message-user-photo" src="${esc(request.actor.avatarUrl)}" alt="">` : esc(initials)}</span><div><strong>${esc(name)}</strong> <time datetime="${esc(request.createdAt)}">${esc(formatTime(request.createdAt))}</time><div><span class="message-kind"${localDesign && label==='Prompt'?' hidden':''}>${label}</span></div></div></header><div class="message-body">${esc(request.displayFeedback || request.feedback)}</div>${figma}${files}</article>`;
     const busy = request.status === 'running';
@@ -355,7 +386,7 @@ function renderHistory() {
     const avatar = busy
       ? '<picture class="message-dialogue-avatar message-working-avatar" aria-hidden="true"><source media="(prefers-reduced-motion: reduce)" srcset="assets/history-wait-static.svg"><img src="assets/history-wait.svg" alt=""></picture>'
       : '<img class="message-dialogue-avatar" src="assets/conversation-dialogue.svg" alt="">';
-    const answer = `<article class="conversation-message is-dialogue ${busy ? 'is-working' : ''}" data-message-reply="${esc(request.id)}" aria-busy="${busy}"><header>${avatar}<div><strong>Dialogue</strong> <time datetime="${esc(request.finishedAt || request.createdAt)}">${esc(formatTime(request.finishedAt || request.createdAt))}</time><div>${build}</div></div></header><div class="message-body ${request.status === 'failed' ? 'activity-error' : ''}">${busy ? `<span role="status">${esc(reply)}</span>` : replyMarkdown(reply)}</div>${request.replyTruncated ? '<p class="message-limit">Reply exceeded the display limit; ask for a shorter response or continue the discussion.</p>' : ''}</article>`;
+    const answer = `<article class="conversation-message is-dialogue ${busy ? 'is-working' : ''}" data-message-reply="${esc(request.id)}" aria-busy="${busy}"><header>${avatar}<div><strong>Dialogue</strong> <time datetime="${esc(request.finishedAt || request.createdAt)}">${esc(formatTime(request.finishedAt || request.createdAt))}</time><div>${build}</div></div></header><div class="message-body ${request.status === 'failed' ? 'activity-error' : ''}">${busy ? `<span role="status">${esc(reply)}</span><span data-live-reply>${esc(request.liveReply || '')}</span>` : replyMarkdown(reply)}</div>${request.replyTruncated ? '<p class="message-limit">Reply exceeded the display limit; ask for a shorter response or continue the discussion.</p>' : ''}</article>`;
     return user + answer;
   }).join('');
   // Progress updates must not restart the existing SVG animation.
@@ -629,7 +660,15 @@ async function submitMessage(event, form, input, button) {
   const design = annotated ? annotationFigmaUrl : figmaUrl;
   const available = annotated && !fixedViewport && anchor ? anchor.viewport : availableCanvasViewport();
   const body = { feedback: input.value, ...(localDesign ? {canvasViewport: available} : {}), ...(annotated && anchor ? { anchor } : {}), ...(design ? { figmaUrl: design } : {}), attachments: annotated ? [] : attachedFiles };
+  if (submitting) return;
   submitting = true; followsLatest = true;
+  if (localDesign) {
+    stopAfterReceipt = false;
+    body.clientRequestId = crypto.randomUUID();
+    pendingSubmission = {id:body.clientRequestId, status:'running', feedback:body.feedback, files:body.attachments,
+      figmaUrl:body.figmaUrl, anchor:body.anchor, actor:currentActor, createdAt:new Date().toISOString(), workingDetail:'Sending…'};
+    renderHistory();
+  }
   updateComposerState();
   try {
     const response = await fetch(localDesign ? designApi()+'/requests' : `/api/workspaces/${active.id}/requests`, {
@@ -638,12 +677,14 @@ async function submitMessage(event, form, input, button) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'The request could not be sent.');
+    pendingSubmission = null;
     upsertRequest(data.request);
+    if (stopAfterReceipt) await stopRequest(data.request.id);
     if (annotated) clearAnchor();
     else { feedback.value = ''; clearFigmaLink(); attachedFiles = []; renderFiles(); }
     messageScroll.scrollTop = messageScroll.scrollHeight;
   } catch (error) { toast(error.message); }
-  finally { submitting = false; updateComposerState(); }
+  finally { if (stopAfterReceipt) { stopAfterReceipt = false; $('[data-stop-request]').disabled = false; } const pending = pendingSubmission; pendingSubmission = null; submitting = false; if (pending) renderHistory(); updateComposerState(); }
 }
 annotationFeedback.addEventListener('focus', updateComposerState);
 annotationFeedback.addEventListener('blur', updateComposerState);
@@ -811,14 +852,25 @@ $('[data-confirm-figma]').addEventListener('click', () => {
 });
 $('#figma-link').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); $('[data-confirm-figma]').click(); } });
 document.addEventListener('click', event => { if (!composer.contains(event.target)) closeMenus(); });
+async function stopRequest(requestId) {
+  const url = localDesign ? designApi()+'/stop?request='+encodeURIComponent(requestId) : '/api/workspaces/'+historyWorkspaceId+'/requests/stop';
+  const response = await fetch(url, {method:'POST'});
+  if (!response.ok) throw new Error((await response.json()).error || 'Could not stop the request.');
+  await refreshActivity();
+}
 $('[data-stop-request]').addEventListener('click', async event => {
-  event.target.disabled = true;
+  const target = event.currentTarget;
+  if (pendingSubmission) {
+    stopAfterReceipt = true;
+    target.disabled = true;
+    return;
+  }
+  target.disabled = true;
   try {
-    const response = await fetch(localDesign ? designApi()+'/stop' : `/api/workspaces/${historyWorkspaceId}/requests/stop`, { method: 'POST' });
-    if (!response.ok) throw new Error((await response.json()).error || 'Could not stop the request.');
-    await refreshActivity();
+    const running = requests.find(r => r.status === 'running');
+    if (running) await stopRequest(running.id);
   } catch (error) { toast(error.message); }
-  finally { event.target.disabled = false; }
+  finally { target.disabled = false; }
 });
 messageScroll.addEventListener('scroll', () => {
   followsLatest = messageScroll.scrollHeight - messageScroll.scrollTop - messageScroll.clientHeight < 48;

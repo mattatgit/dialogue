@@ -535,3 +535,26 @@ test('snapshot attribution waits for the worker scope to stop all descendants', 
     assert.equal(sh(ctx.workspace.dir, 'show', record.snapshotSha + ':last-descendant.txt'), 'final descendant write');
   } finally { release?.(); await ctx.manager.shutdown(); await ctx.cleanup(); }
 });
+
+test('a local Figma request is acknowledged and can stop during retrieval before an agent starts', async () => {
+  let reading;
+  const started = new Promise(resolve => { reading = resolve; });
+  const ctx = await fixture('change', {token:'synthetic', reader: async (_url, {signal}) => {
+    reading();
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once:true}));
+  }});
+  try {
+    const request = await ctx.manager.start(ctx.workspace,ctx.repo, {
+      feedback:'Discuss the design', intent:'discuss', figmaUrl:'https://www.figma.com/design/Fixture/Study?node-id=1-2'
+    },null,{canvasViewport:{width:960,height:640}});
+    await started;
+    assert.equal((await ctx.manager.conversationRecords(ctx.workspace.id))[0].workingDetail,'Reading Figma…');
+    await ctx.manager.stop(ctx.workspace.id,'Unexpected stale stop','different-request');
+    assert.ok(ctx.manager.active.has(ctx.workspace.id));
+    await ctx.manager.stop(ctx.workspace.id,'Stopped by the project owner.',request.id);
+    const result = ctx.manager.list(ctx.workspace.id)[0];
+    assert.equal(result.status,'failed');
+    assert.equal(result.error,'Stopped by the project owner.');
+    assert.equal(result.snapshotSha,undefined);
+  } finally { await ctx.cleanup(); }
+});

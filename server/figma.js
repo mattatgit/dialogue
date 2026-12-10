@@ -106,7 +106,12 @@ async function readBoundedJson(response) {
   }
 }
 
-async function readFigma(input, { token, fetchImpl = globalThis.fetch } = {}) {
+function requestSignal(signal) {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
+}
+
+async function readFigma(input, { token, signal, fetchImpl = globalThis.fetch } = {}) {
   const reference = parseFigmaUrl(input);
   if (typeof token !== 'string' || !token.trim()) {
     throw new FigmaError(503, 'Set FIGMA_ACCESS_TOKEN in the local Dialogue .env or server environment to read Figma designs.');
@@ -125,7 +130,7 @@ async function readFigma(input, { token, fetchImpl = globalThis.fetch } = {}) {
     response = await fetchImpl(endpoint.href, {
       method: 'GET',
       headers: { 'X-Figma-Token': token.trim(), Accept: 'application/json' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: requestSignal(signal),
       redirect: 'error'
     });
     if (!response.ok) throw restError(response);
@@ -147,7 +152,7 @@ async function readFigma(input, { token, fetchImpl = globalThis.fetch } = {}) {
 
 // Figma's image API returns a short-lived download URL, not the image bytes.
 // Never follow arbitrary URLs from the response or forward the server token to a CDN.
-async function exportFigmaAsset(fileKey, nodeId, format, scale, { token, fetchImpl = globalThis.fetch } = {}) {
+async function exportFigmaAsset(fileKey, nodeId, format, scale, { token, signal, fetchImpl = globalThis.fetch } = {}) {
   if (typeof token !== 'string' || !token.trim()) {
     throw new FigmaError(503, 'Set FIGMA_ACCESS_TOKEN in the local Dialogue .env or server environment to export Figma assets.');
   }
@@ -163,7 +168,7 @@ async function exportFigmaAsset(fileKey, nodeId, format, scale, { token, fetchIm
   try {
     const response = await fetchImpl(endpoint.href, {
       method: 'GET', headers: { 'X-Figma-Token': token.trim(), Accept: 'application/json' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: 'error'
+      signal: requestSignal(signal), redirect: 'error'
     });
     if (!response.ok) {
       await response.body?.cancel?.();
@@ -178,7 +183,7 @@ async function exportFigmaAsset(fileKey, nodeId, format, scale, { token, fetchIm
         url.username || url.password || url.port || url.hash) {
       throw new FigmaError(502, 'Figma returned an untrusted asset URL.');
     }
-    const image = await fetchImpl(url.href, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: 'error' });
+    const image = await fetchImpl(url.href, { signal: requestSignal(signal), redirect: 'error' });
     if (!image.ok) {
       await image.body?.cancel?.();
       throw new FigmaError(502, 'Figma asset download failed.');

@@ -288,6 +288,9 @@ try {
       $('[data-comment-form]').requestSubmit();
     }
   }
+  // A settled request can expose a new verified revision. Refresh the open
+  // editor immediately, including when WebKit throttles its visibility poll.
+  addEventListener('dialogue:request-completed', () => refresh().catch(e => message(e.message)));
   timer = setInterval(() => {
     if (!document.hidden) refresh().catch((e) => message(e.message));
   }, 2500);

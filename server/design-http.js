@@ -160,7 +160,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
     }
     if (req.method === 'POST') {
       if (op === 'stop') {
-        await design.requests.stop(b.workspaceId, 'Stopped by the project owner.');
+        await design.requests.stop(b.workspaceId, 'Stopped by the project owner.', url.searchParams.get('request'));
         return json({ stopped: true });
       }
       if (op === 'duplicate')

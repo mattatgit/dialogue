@@ -112,10 +112,10 @@ async function main() {
     }
     const project=(await api('/api/design/projects',{name:'Pocket dock',prompt:'Create the Pocket dock prototype'})).project;
     const base='/api/design/projects/'+project.id;
-    async function edit(feedback,anchor){
+    async function edit(feedback,anchor,expected='completed'){
       const {request}=await api(base+'/requests',{feedback,anchor});
       const result=await wait(async()=>{const r=(await api(base+'/conversation')).requests.find(r=>r.id===request.id);return r&&r.finishedAt&&r;},feedback);
-      assert.equal(result.status,'completed',JSON.stringify(result));
+      assert.equal(result.status,expected,JSON.stringify(result));
       return (await api(base)).project;
     }
     let good=await edit('Create the Pocket dock prototype');
@@ -130,7 +130,7 @@ async function main() {
       await fs.writeFile(receipt,JSON.stringify({id:project.id,latest:good.latest,count:good.history.length,requests:4}));
       return;
     }
-    const failed=await edit('Break the preview');
+    const failed=await edit('Break the preview',undefined,'failed');
     assert.equal(failed.latest,good.latest);assert.equal(failed.history.at(-1).state,'failed');
     await api(base+'/restore/'+good.latest,{});
     const managed=await edit('Use the managed preview');

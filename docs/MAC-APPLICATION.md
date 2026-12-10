@@ -103,3 +103,22 @@ For a fixed artboard, set an optional `"viewport": {"width": 1440, "height": 900
 Dialogue sends the viewport to the agent and verifies each checkpoint with the same logical dimensions captured at submission, applying a new artboard size if the revision declares one. Responsive previews follow subsequent window resizes. Headless requests without a canvas use a 1280 × 800 desktop viewport. Artboard settings travel with the revision through History and duplication.
 
 Internal build 2.0.8 (20009) was checked with the packaged runtime, a disposable model provider and an instrumented AppKit/WKWebView window. The saved Figma modal measured 408 CSS pixels across both window sizes. A 320 × 568 phone and a 1440 × 900 desktop retained their artboards. A website changed from two columns in an 843px canvas to one at 637px. All four were checked at 50%, 100% and 150%. Native Select, Area and Arrow submissions preserved their viewport coordinates. The bundled agent’s context and headless PNG dimensions matched for follow-up edits in all four projects.
+
+## Agent conversation acceptance, 10 December 2026
+
+Dialogue Internal 2.0.9 (20010) uses the bundled OMP 19.2.1. The starting point was 2.0.8 (20009), commit `1c9c1f8`, including the device-local Figma reader, headless verification and per-revision canvas viewport.
+
+The editor acknowledges a submission before model preparation or Figma retrieval. One working reply shows phases from Figma retrieval, OMP message and tool events, the managed runner, and checkpoint verification. The labels use a small public vocabulary. Discussion streams assistant prose as it becomes available. File-changing requests show their final response after Dialogue has checked the revision. A failed verification preserves the draft and the previous verified preview.
+
+The public phase mapping, progress-card lifecycle, cancellation during preparation and discussion response conventions adapt Centaur's integrated V0.4.3 implementation. Dialogue retains its own OMP command, web conversation and native preview. [Centaur activity mapping](https://github.com/mattatgit/Centaur/blob/237106a5a9e61ba871f2adc5f85c444e3bf289e1/gtk4/embedding/agent_activity.py) · [Centaur discussion conventions](https://github.com/mattatgit/Centaur/blob/237106a5a9e61ba871f2adc5f85c444e3bf289e1/prompts/tasks/discussion-and-history.md)
+
+Design questions with recognised conversational phrasing get the existing read-only tool policy. Ambiguous requests use the agent's normal intent instructions. OMP restores the working directory recorded in a session. Dialogue resumes a matching session and supplies recent public conversation and saved reference locations when changing working directories. This handover is bounded to sixteen turns and 32 KB. Streamed thoughts and tool arguments are excluded. Progress events can be shorter than a display refresh.
+
+### Designer check
+
+1. Quit Dialogue, open **Dialogue-2.0.9-Internal-arm64.dmg** and drag **Dialogue** to **Applications**. Open the app and create a disposable project.
+2. Attach a reference image and a Figma frame. Ask which action should have the most emphasis. Watch the working reply, then check History for an unchanged project.
+3. Ask Dialogue to implement one suggestion. Compare the final reply with the verified canvas and try the changed interaction.
+4. Stop another request, then use Retry on the stopped message. Quit and reopen to check the conversation and latest verified revision.
+
+The automated acceptance used the packaged OMP, WebKit canvas and local provider and Figma fixtures. The linked candidate record separates those results from real-account testing. This is an internal ad-hoc build for Apple Silicon on macOS 26 or later. The separate Workspace Pilot 2.1.0 (20100) remains the candidate for the two-Mac authentication and recovery gate.

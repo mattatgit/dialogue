@@ -12,7 +12,7 @@ async function extension() {
 
 test('agent activity shares only a one-line final assistant answer, never tool output, reasoning, or credentials', async () => {
   const { finalSentence, toolLabel, publicWorkingLabel } = await extension();
-  assert.equal(publicWorkingLabel(toolLabel('write')), 'Writing project files');
+  assert.equal(publicWorkingLabel(toolLabel('write')), 'Updating the prototype…');
   assert.equal(publicWorkingLabel('private fixture content'), null);
   const secret = 'sk-test-abcdefghijklmnopqrstuvwxyz1234567890';
   const messages = [
@@ -23,8 +23,8 @@ test('agent activity shares only a one-line final assistant answer, never tool o
   assert.equal(finalSentence([{ role: 'assistant', content: [{ type: 'text',
     text: 'Changed:\n- `prototypes/app/styles.css`\n  - Updated the PTT button to its original green color.\n\nVerification:\n- Checked the result in Chromium.' }] }]),
     'Updated the PTT button to its original green color.');
-  assert.equal(toolLabel('bash'), 'Running a command');
-  assert.equal(toolLabel(`bash ${secret}`), 'Working on the request');
+  assert.equal(toolLabel('bash'), 'Running a project command');
+  assert.equal(toolLabel(`bash ${secret}`), 'Waiting for response…');
   assert.equal(finalSentence([{ role: 'assistant', content: [{ type: 'text', text: `The token is ${secret}` }] }]),
     'The agent finished without a shareable summary.');
   assert.equal(finalSentence([{ role: 'assistant', content: [{ type: 'text', text: `Authorization: Bearer ${secret}` }] }]),

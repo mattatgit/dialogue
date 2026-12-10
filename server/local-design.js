@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { CatalogError } = require('./catalog.js');
+const { designIntent, claimsChange, genericReply } = require('./design-conversation.js');
 const { desktopViewport, validViewport } = require('../js/design-viewport.mjs');
 const { createOrigin, git, restoreTree, verifyRevision, savedOutput } = require('./design-revisions.js');
 
@@ -126,7 +127,7 @@ class LocalDesign {
       this.pending.delete(id);
     }
   }
-  async checkpoint(b, repo, work, label, request = null, force = false, saveOnly = null, signal, canvasViewport) {
+  async checkpoint(b, repo, work, label, request = null, force = false, saveOnly = null, signal, canvasViewport, phase) {
     const tree = await repo.draftTree(work);
     const current = (await this.catalog.snapshot()).builds.find((row) => row.id === b.id);
     const previous = current.history.at(-1);
@@ -153,7 +154,7 @@ class LocalDesign {
     try {
       result = saveOnly
         ? { state: 'failed', error: saveOnly }
-        : await verifyRevision(this, b, repo, revision, signal);
+        : await verifyRevision(this, b, repo, revision, signal, phase);
     } catch (error) {
       result = { state: 'failed', error: error.message.slice(-1200) };
     }
@@ -182,8 +183,11 @@ class LocalDesign {
   async afterRequest(work, repo, record, signal) {
     const b = (await this.catalog.snapshot()).builds.find((b) => b.localDesign && b.workspaceId === work.id);
     if (!b || record.intent === 'discuss') return;
-    if (!record.snapshotSha && record.status === 'completed') return;
-    await this.checkpoint(
+    if (!record.snapshotSha && record.status === 'completed') {
+      if (claimsChange(record.reply) || genericReply(record.reply)) record.reply = 'The project files are unchanged. No new checkpoint was created.';
+      return;
+    }
+    const checkpoint = await this.checkpoint(
       b,
       repo,
       work,
@@ -192,8 +196,20 @@ class LocalDesign {
       false,
       record.status === 'completed' ? null : record.error || 'The request stopped before verification.',
       signal,
-      record.canvasViewport
+      record.canvasViewport,
+      phase => { record.workingDetail = phase; }
     );
+    if (record.status === 'completed' && checkpoint.state === 'verified' && genericReply(record.reply)) {
+      const title = checkpoint.previewTitle;
+      record.reply = title ? 'Saved and verified the “'+title+'” preview.' : 'Saved the changes and verified that the prototype opens.';
+    }
+    if (record.status === 'completed' && checkpoint.state !== 'verified') {
+      record.status = 'failed';
+      record.reply = null;
+      record.summary = null;
+      record.error = 'The draft was saved, but its preview check failed. ' +
+        (b.latest ? 'The previous working preview is still available.' : 'There is no verified preview yet.');
+    }
   }
   async recoverOwnerDraft(b) {
     if (
@@ -246,7 +262,7 @@ class LocalDesign {
       (!later
         ? ' From the initial request, write {"type":"Prototype"} or {"type":"Website"} in .dialogue/project.json.'
         : '');
-    return this.requests.start(work, repo, { ...input, feedback }, identity.user, { canvasViewport: canvas });
+    return this.requests.start(work, repo, { ...input, feedback, intent: designIntent(feedback, input.intent) }, identity.user, { canvasViewport: canvas });
   }
   async restore(b, id, canvasViewport) {
     const chosen = b.history.find((r) => r.id === id);
@@ -298,8 +314,9 @@ class LocalDesign {
     }
     return records.map((r) => ({
       id: r.id,
+      clientRequestId:r.clientRequestId,
       feedback: r.displayFeedback || r.feedback,
-      reply: r.reply,
+      reply: r.finishedAt && r.status === 'completed' ? r.reply : null,
       status: r.finishedAt ? r.status : 'running',
       anchor: r.anchor,
       figmaUrl: r.figmaUrl,
@@ -307,7 +324,8 @@ class LocalDesign {
       actor: authors.get(r.actor?.id) || (r.actor && { id: r.actor.id, name: r.actor.name }),
       createdAt: r.createdAt,
       finishedAt: r.finishedAt,
-      workingDetail: !r.finishedAt && r.status === 'completed' ? 'Checking the preview…' : r.workingDetail,
+      workingDetail: r.workingDetail,
+      liveReply: !r.finishedAt ? r.liveReply : undefined,
       error: r.error,
       attachments: r.attachments?.map((f) => ({ name: f.name, size: f.size }))
     }));

@@ -4,19 +4,19 @@ import { randomUUID } from 'node:crypto';
 
 const TOOL_LABELS = Object.freeze({
   read: 'Reading project files', grep: 'Searching project files', glob: 'Finding project files',
-  bash: 'Running a command', edit: 'Editing project files', write: 'Writing project files',
-  task: 'Working on a task', web_search: 'Researching the request',
-  browser: 'Checking the browser', eval: 'Working through the request'
+  bash: 'Running a project command', edit: 'Updating the prototype…', write: 'Updating the prototype…',
+  task: 'Preparing changes…', web_search: 'Researching the request',
+  browser: 'Checking the browser', eval: 'Checking the prototype…', dialogue_preview: 'Checking preview status…'
 });
 const NO_SUMMARY = 'The agent finished without a shareable summary.';
 
 export function publicWorkingLabel(text) {
-  return text === 'Working on your request' || text === 'Working on the request' ||
-    Object.values(TOOL_LABELS).includes(text) ? text : null;
+  return ['Thinking…','Preparing changes…','Responding…','Waiting for response…','Trying again…',
+    'Reading the attached image…','Reading Figma…','Editing project files'].includes(text) || Object.values(TOOL_LABELS).includes(text) ? text : null;
 }
 
 export function toolLabel(name) {
-  return TOOL_LABELS[name] || 'Working on the request';
+  return Object.hasOwn(TOOL_LABELS,name) ? TOOL_LABELS[name] : 'Waiting for response…';
 }
 
 // Only the final assistant message's prose is eligible. Never inspect tool
@@ -67,14 +67,35 @@ export default function (pi) {
   const file = process.env.DIALOGUE_ACTIVITY_FILE;
   if (!file) return;
   let pending = Promise.resolve();
-  let working = false;
+  let working = false, last = '';
   const publish = (state, text) => {
+    if (working && state === 'working' && last === text) return pending;
+    last = text;
     working = state === 'working';
     pending = pending.catch(() => {}).then(() => writeActivity(file, state, text));
     return pending;
   };
-  pi.on('agent_start', () => publish('working', 'Working on your request'));
-  pi.on('tool_execution_start', (event) => publish('working', toolLabel(event.toolName)));
+  pi.on('agent_start', () => publish('working', 'Waiting for response…'));
+  pi.on('message_update', event => {
+    const type = event.assistantMessageEvent?.type;
+    if (type === 'thinking_start' || type === 'thinking_delta') return publish('working','Thinking…');
+    if (type === 'text_start' || type === 'text_delta') return publish('working','Responding…');
+    if (type === 'toolcall_start' || type === 'toolcall_delta') {
+      const delta = event.assistantMessageEvent;
+      const part = event.message?.content?.[delta.contentIndex];
+      const label = part?.type === 'toolCall' && Object.hasOwn(TOOL_LABELS,part.name) ? TOOL_LABELS[part.name] : 'Preparing changes…';
+      return publish('working', label);
+    }
+  });
+  pi.on('auto_retry_start', () => publish('working','Trying again…'));
+  pi.on('tool_execution_start', event => {
+    const file = event.args?.path;
+    if (event.toolName === 'read' && typeof file === 'string') {
+      if (file === process.env.DIALOGUE_READ_DESIGN || file.endsWith('/figma-design.json')) return publish('working','Reading Figma…');
+      if (process.env.DIALOGUE_READ_ATTACHMENTS && file.startsWith(process.env.DIALOGUE_READ_ATTACHMENTS + '/') && /\.(?:png|webp|jpe?g)$/i.test(file)) return publish('working','Reading the attached image…');
+    }
+    return publish('working', toolLabel(event.toolName));
+  });
   // Print mode does not emit agent_end; its final assistant turn still settles
   // the request. Ignore tool-use turns, which are followed by more agent work.
   pi.on('turn_end', (event) => {
@@ -83,7 +104,7 @@ export default function (pi) {
     }
   });
   pi.on('turn_start', () => {
-    if (!working) return publish('working', 'Working on your request');
+    return publish('working', 'Waiting for response…');
   });
   pi.on('agent_end', (event) => {
     if (!event.willContinue) return publish('complete', finalSentence(event.messages));
