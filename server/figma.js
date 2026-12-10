@@ -31,7 +31,7 @@ function parseFigmaUrl(input) {
     throw new FigmaError(400, 'Only HTTPS figma.com design and file URLs are supported.');
   }
 
-  const match = /^\/(design|file)\/([a-zA-Z0-9]+)(?:\/([^/]+))?\/?$/.exec(url.pathname);
+  const match = /^\/(design|file|proto)\/([a-zA-Z0-9]+)(?:\/([^/]+))?\/?$/.exec(url.pathname);
   if (!match || (match[3] && /%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(match[3]))) {
     throw new FigmaError(400, 'Provide a Figma design or file URL with a valid file key.');
   }
@@ -42,8 +42,9 @@ function parseFigmaUrl(input) {
   }
 
   const nodeId = ids.length ? ids[0].replace('-', ':') : null;
+  if (match[1] === 'proto' && !nodeId) throw new FigmaError(400, 'Copy a link to a particular Figma frame.');
   const fileKey = match[2];
-  const canonical = new URL(`https://www.figma.com/${match[1]}/${fileKey}`);
+  const canonical = new URL(`https://www.figma.com/${match[1] === 'proto' ? 'design' : match[1]}/${fileKey}`);
   if (nodeId) canonical.searchParams.set('node-id', nodeId.replace(':', '-'));
   return { url: canonical.href, fileKey, nodeId };
 }
@@ -53,8 +54,9 @@ function restError(response) {
     case 400:
       return new FigmaError(400, 'Figma rejected the file or node request.');
     case 401:
+      return new FigmaError(401, 'Figma rejected this token. Replace the expired or revoked token in Dialogue Settings on Mac, or update FIGMA_ACCESS_TOKEN for a development server.');
     case 403:
-      return new FigmaError(response.status, 'Figma access was denied. Check FIGMA_ACCESS_TOKEN and file permissions.');
+      return new FigmaError(response.status, 'Figma denied access. Check that your Figma account can open this file and that your token has file_content:read access. Replace an expired token in Settings.');
     case 404:
       return new FigmaError(404, 'Figma could not find this file or node, or access is restricted.');
     case 429: {
@@ -128,7 +130,7 @@ async function readFigma(input, { token, fetchImpl = globalThis.fetch } = {}) {
     });
     if (!response.ok) throw restError(response);
     const data = await readBoundedJson(response);
-    if (reference.nodeId ? !data?.nodes?.[reference.nodeId] : !data?.document) {
+    if (reference.nodeId ? !data?.nodes?.[reference.nodeId]?.document : !data?.document) {
       throw new FigmaError(404, reference.nodeId ? 'Figma could not find this node in the file.' : 'Figma did not return a file document.');
     }
     return { reference, data };

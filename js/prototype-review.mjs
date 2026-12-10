@@ -176,10 +176,11 @@ function parseFigmaLink(value) {
     const url = new URL(value);
     if (url.protocol !== 'https:' || !['figma.com', 'www.figma.com'].includes(url.hostname)
       || url.username || url.password || url.port || url.hash) return null;
-    const match = /^\/(design|file)\/([a-zA-Z0-9]+)(?:\/([^/]+))?\/?$/.exec(url.pathname);
+    const match = /^\/(design|file|proto)\/([a-zA-Z0-9]+)(?:\/([^/]+))?\/?$/.exec(url.pathname);
     if (!match || (match[3] && /%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(match[3]))) return null;
     const ids = url.searchParams.getAll('node-id');
     if (ids.length > 1 || (ids.length && !/^\d+[:-]\d+$/.test(ids[0]))) return null;
+    if (match[1] === 'proto' && !ids.length) return null;
     return { url: url.href, label: decodeURIComponent(match[3] || 'Figma design') || 'Figma design' };
   } catch { return null; }
 }
@@ -328,7 +329,7 @@ function renderHistory() {
     const label = { selection: 'Selection', area: 'Area', arrow: 'Arrow' }[request.anchor?.type] || 'Prompt';
     const initials = name.trim().split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase();
     const files = (request.attachments || []).map((f,i) => `<a class="message-file" href="${localDesign ? designApi()+'/attachment/'+request.id+'/'+i : '/api/workspaces/'+historyWorkspaceId+'/requests/'+request.id+'/attachments/'+i}" download>${localDesign && /\.(?:png|jpe?g|webp)$/i.test(f.name)?'<img class="design-image" alt="" src="'+designApi()+'/image/'+request.id+'/'+i+'">':''}${esc(f.name)}</a>`).join('');
-    const figma = request.figmaUrl ? `<a class="message-file" href="${esc(request.figmaUrl)}" target="_blank" rel="noopener noreferrer"><img src="assets/conversation-figma.svg" alt="">${esc(parseFigmaLink(request.figmaUrl)?.label || 'Figma design')}</a>` : '';
+    const figma = request.figmaUrl ? `<a class="message-file" href="${esc(request.figmaUrl)}" target="_blank" rel="noopener noreferrer"><img src="assets/conversation-figma.svg" alt="">${esc(request.figmaLabel || parseFigmaLink(request.figmaUrl)?.label || 'Figma design')}</a>` : '';
     const user = `<article class="conversation-message is-user" data-message-user="${esc(request.id)}"><header><span class="message-avatar" aria-hidden="true">${request.actor?.avatarUrl ? `<img class="message-user-photo" src="${esc(request.actor.avatarUrl)}" alt="">` : esc(initials)}</span><div><strong>${esc(name)}</strong> <time datetime="${esc(request.createdAt)}">${esc(formatTime(request.createdAt))}</time><div><span class="message-kind"${localDesign && label==='Prompt'?' hidden':''}>${label}</span></div></div></header><div class="message-body">${esc(request.displayFeedback || request.feedback)}</div>${figma}${files}</article>`;
     const busy = request.status === 'running';
     const snapshot = request.status === 'completed' && /^[a-f0-9]{40}$/.test(request.snapshotSha || '') ? request.snapshotSha : null;
@@ -540,26 +541,40 @@ $('[data-save-version]').addEventListener('click', () => saveVersion());
 feedback.addEventListener('focus', updateComposerState);
 feedback.addEventListener('blur', updateComposerState);
 feedback.addEventListener('input', () => { updateComposerState(); positionComposer(); });
-feedback.addEventListener('paste', event => {
-  if (figmaUrl) return;
-  const pasted = event.clipboardData?.getData('text/plain');
-  if (!pasted) return;
-  for (const match of pasted.matchAll(/https:\/\/(?:www\.)?figma\.com\/[^\s<>"']+/gi)) {
-    const candidate = match[0].replace(/[.,!?;:)\]}]+$/, '');
-    const parsed = parseFigmaLink(candidate);
-    if (!parsed) continue;
-    event.preventDefault();
-    feedback.setRangeText(pasted.slice(0, match.index) + pasted.slice(match.index + candidate.length),
-      feedback.selectionStart, feedback.selectionEnd, 'end');
+function attachPastedDesign(input, pasted, annotated) {
+  const match = /https?:\/\/(?:www\.)?figma\.com\/[^\s<>"']+/i.exec(pasted);
+  if (!match) return false;
+  const candidate = match[0].replace(/[.,!?;:)\]}]+$/, '');
+  const parsed = parseFigmaLink(candidate);
+  if (!parsed) { toast('Use a Figma design link or copy a link to the selected frame.'); return 'invalid'; }
+  input.setRangeText(pasted.slice(0,match.index) + pasted.slice(match.index + candidate.length),
+    input.selectionStart, input.selectionEnd, 'end');
+  if (annotated) {
+    annotationFigmaUrl = parsed.url;
+    $('[data-annotation-figma-label]').textContent = parsed.label;
+    annotationFigmaChip.hidden = false;
+    $('[data-annotation-status]').hidden = true;
+  } else {
     figmaUrl = parsed.url;
     figmaLabel.textContent = parsed.label;
     figmaChip.hidden = false;
     $('[data-composer-status]').hidden = true;
-    updateComposerState();
-    positionComposer();
-    break;
   }
+  updateComposerState();
+  positionComposer();
+  return true;
+}
+feedback.addEventListener('paste', event => {
+  if (!figmaUrl && attachPastedDesign(feedback,event.clipboardData?.getData('text/plain') || '',false))
+    event.preventDefault();
 });
+export function loadDesignPrompt(prompt) {
+  feedback.value = '';
+  const result = attachPastedDesign(feedback,prompt,false);
+  if (!result || result === 'invalid') feedback.value = prompt;
+  feedback.dispatchEvent(new Event('input'));
+  return result !== 'invalid' && Boolean(feedback.value.trim());
+}
 $('[data-comment-figma-remove]').addEventListener('click', () => {
   clearFigmaLink();
   feedback.focus();
@@ -606,17 +621,8 @@ annotationFeedback.addEventListener('focus', updateComposerState);
 annotationFeedback.addEventListener('blur', updateComposerState);
 annotationFeedback.addEventListener('input', updateComposerState);
 annotationFeedback.addEventListener('paste', event => {
-  if (annotationFigmaUrl) return;
-  const pasted = event.clipboardData?.getData('text/plain');
-  if (!pasted) return;
-  for (const match of pasted.matchAll(/https:\/\/(?:www\.)?figma\.com\/[^\s<>"']+/gi)) {
-    const candidate = match[0].replace(/[.,!?;:)\]}]+$/, ''), parsed = parseFigmaLink(candidate);
-    if (!parsed) continue;
+  if (!annotationFigmaUrl && attachPastedDesign(annotationFeedback,event.clipboardData?.getData('text/plain') || '',true))
     event.preventDefault();
-    annotationFeedback.setRangeText(pasted.slice(0, match.index) + pasted.slice(match.index + candidate.length), annotationFeedback.selectionStart, annotationFeedback.selectionEnd, 'end');
-    annotationFigmaUrl = parsed.url; $('[data-annotation-figma-label]').textContent = parsed.label;
-    annotationFigmaChip.hidden = false; $('[data-annotation-status]').hidden = true; updateComposerState(); break;
-  }
 });
 $('[data-annotation-figma-remove]').addEventListener('click', () => {
   annotationFigmaUrl = null; annotationFigmaChip.hidden = true; $('[data-annotation-status]').hidden = false;

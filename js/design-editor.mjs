@@ -1,5 +1,5 @@
 // Register the shared canvas and conversation listeners before announcing the workspace.
-import './prototype-review.mjs';
+import { loadDesignPrompt } from './prototype-review.mjs';
 import { navigationItems } from './design-navigation.mjs';
 import { $, node, api, menu, duplicate, confirmAction, message } from './design-shell.mjs';
 if (document.readyState === 'loading')
@@ -272,13 +272,11 @@ async function refresh(force = false) {
 }
 try {
   await refresh(true);
-  const input = $('#review-comment');
   if (params.has('start') && project.prompt && project.owner) {
     window.history.replaceState({}, '', location.pathname + '?id=' + encodeURIComponent(id));
-    input.value = project.prompt;
-    input.dispatchEvent(new Event('input'));
+    const ready = loadDesignPrompt(project.prompt);
     const data = await api(base + '/conversation');
-    if (!data.requests.length) $('[data-comment-form]').requestSubmit();
+    if (ready && !data.requests.length) $('[data-comment-form]').requestSubmit();
   }
   timer = setInterval(() => {
     if (!document.hidden) refresh().catch((e) => message(e.message));

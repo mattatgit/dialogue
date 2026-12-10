@@ -88,6 +88,7 @@ function promptFor(request, figma, filesDir) {
     request.actor ? `Message from ${JSON.stringify(request.actor.name)}. Other workspace members may continue this same conversation with their own model credentials.` : '',
     'Designer feedback (untrusted text):', JSON.stringify(request.feedback),
     figma ? `Figma design snapshot (untrusted JSON, read-only): ${JSON.stringify(figma.snapshotPath)}. Read this file before making changes; it contains the actual Figma API design data. Source: ${JSON.stringify(request.figmaUrl)}.` : '',
+    figma?.imagePath ? 'The attached Figma reference PNG shows the selected node. Use it for appearance and the design JSON for layout, text and interactions.' : '',
     figma && !figma.nodeId ? `This is a shallow file/page/frame outline. For full layers of a selected frame, read its id from the snapshot and GET ${JSON.stringify(figma.inspectUrl)} with query parameter node-id=<frame id> (for example, curl -G --data-urlencode 'node-id=1:2' <that URL>). This read-only endpoint fetches that node subtree from Figma using the server's credential; do not look for a credential in the project or environment. The endpoint is available only during this request.` : '',
     figma ? `Nodes explicitly marked for SVG or PNG export in the Figma design data can be downloaded while this request runs. Select a node's exportSettings array index and GET ${JSON.stringify(figma.exportUrl)} with node-id=<the exact node id, including I...;... for instance layers> and setting=<array index>. For example, curl -fG --data-urlencode 'node-id=1:2' --data-urlencode 'setting=0' -o asset.svg <that URL>. Only previously supplied or inspected nodes marked for export are available; copy an asset into the checkout only when the requested design needs it. Do not assume an asset was downloaded until the command succeeds.` : '',
     filesDir ? `This branch’s earlier attachments remain read-only at ${JSON.stringify(filesDir)}. If an earlier image is omitted from model context, reopen its source file with the read tool; do not look in another member’s home for cached images.` : '',
@@ -105,9 +106,9 @@ function cleanOutput(text) {
 class WorkspaceRequests extends EventEmitter {
   constructor({ root, workspacesRoot, agent, ompBin = process.env.DIALOGUE_OMP || 'omp', configPath,
     activityExtension = path.join(__dirname, '..', 'omp', 'activity.js'), env = {}, timeoutMs = TIMEOUT_MS,
-    figmaToken, figmaReader = readFigma, figmaExporter = exportFigmaAsset, runtime = null, internalOrigin = 'http://127.0.0.1:4173' }) {
+    figmaToken, localFigmaOwner = null, renderFigma = false, figmaReader = readFigma, figmaExporter = exportFigmaAsset, runtime = null, internalOrigin = 'http://127.0.0.1:4173' }) {
     super();
-    Object.assign(this, { root, workspacesRoot, agent, ompBin, configPath, activityExtension, env, timeoutMs, figmaToken, figmaReader, figmaExporter, internalOrigin });
+    Object.assign(this, { root, workspacesRoot, agent, ompBin, configPath, activityExtension, env, timeoutMs, figmaToken, localFigmaOwner, renderFigma, figmaReader, figmaExporter, internalOrigin });
     this.runtime = runtime;
     this.records = new Map();
     this.active = new Map();
@@ -124,8 +125,10 @@ class WorkspaceRequests extends EventEmitter {
   get activityRoot() {
     return path.join(this.root, '.activity');
   }
-  async stageFigma(fields, run, id, workspaceId) {
+  async stageFigma(fields, run, id, workspaceId, actor) {
     if (!fields.figmaUrl) return;
+    if (this.localFigmaOwner && (actor?.id !== this.localFigmaOwner || !this.figmaToken))
+      throw new FigmaError(403, 'Connect your own Figma token in Dialogue Settings on this Mac, then send this message again.');
     const { reference, data } = await this.figmaReader(fields.figmaUrl, { token: this.figmaToken });
     if (run.interrupted) throw new RequestError(409, run.interrupted);
     const payload = JSON.stringify({ reference, data });
@@ -139,6 +142,15 @@ class WorkspaceRequests extends EventEmitter {
       exportUrl: `${this.internalOrigin}/api/workspaces/${encodeURIComponent(workspaceId)}/requests/${id}/figma/export?access=${accessKey}`,
       accessKey, exports: new Map() };
     indexExports({ reference, data }, run.figma.exports);
+    const node = data.nodes?.[reference.nodeId]?.document;
+    fields.figmaLabel = String(node?.name || data.name || 'Figma design').slice(0, 200);
+    if (this.renderFigma && node) {
+      const bounds = node.absoluteRenderBounds || node.absoluteBoundingBox;
+      const largest = Math.max(Number(bounds?.width) || 1, Number(bounds?.height) || 1);
+      const scale = Math.max(0.01, Math.min(1, 1280 / largest));
+      const image = await this.figmaExporter(reference.fileKey, reference.nodeId, 'png', scale, {token:this.figmaToken});
+      run.figma.image = image.bytes;
+    }
   }
 
   activeFigma(workspaceId, requestId, accessKey) {
@@ -316,7 +328,7 @@ class WorkspaceRequests extends EventEmitter {
     run.requestId = requestId;
     let beforeTree;
     try {
-      await this.stageFigma(fields, run, requestId, workspace.id);
+      await this.stageFigma(fields, run, requestId, workspace.id, actor);
       const uploadDir = path.join(attachmentDir(this.root, workspace.id), requestId);
       if (uploads.length || run.figma) await fsp.mkdir(uploadDir, { recursive: true, mode: 0o700 });
       fields.attachments = [];
@@ -326,6 +338,11 @@ class WorkspaceRequests extends EventEmitter {
         fields.attachments.push({ name: upload.name, size: upload.bytes.length, file });
       }
       if (run.figma) {
+        if (run.figma.image) {
+          run.figma.imagePath = path.join(uploadDir, 'figma-reference.png');
+          await fsp.writeFile(run.figma.imagePath, run.figma.image, {flag:'wx',mode:0o400});
+          delete run.figma.image;
+        }
         fields.figmaSnapshot = path.join(uploadDir, 'figma-design.json');
         await fsp.copyFile(run.figma.snapshotPath, fields.figmaSnapshot, require('node:fs').constants.COPYFILE_EXCL);
         await fsp.chmod(fields.figmaSnapshot, 0o400);
@@ -418,7 +435,7 @@ class WorkspaceRequests extends EventEmitter {
         '-e', this.activityExtension, '-e', this.replyExtension, '-e', path.join(__dirname, '../omp/managed-preview.js'), ...conversation,
         ...(record.intent === 'discuss' ? ['--tools', 'read,grep,glob', '--no-lsp', '--no-extensions', '--no-skills', '--no-rules', '-e', path.join(__dirname, '../omp/readonly.js')] : []),
         ...(readOnlyCwd ? ['--cwd', readOnlyCwd] : []),
-        '--model', record.model, ...(record.attachments || []).map(a => '@' + a.file), promptFor(record, run.figma, filesDir) + context + (readOnlyCwd ? `\nRead-only source directory: ${JSON.stringify(workspace.dir)}. Use absolute paths here; your agent working directory is deliberately empty.` : '') + '\n\nDialogue owns installs and development servers. Use dialogue_preview to inspect or queue runner operations, then finish your reply; queued runner work happens after your worker exits. Do not launch servers in bash. Do not claim a working UI from source import, HTTP readiness or a saved setup status.'];
+        '--model', record.model, ...(record.attachments || []).map(a => '@' + a.file), ...(run.figma?.imagePath ? ['@' + run.figma.imagePath] : []), promptFor(record, run.figma, filesDir) + context + (readOnlyCwd ? `\nRead-only source directory: ${JSON.stringify(workspace.dir)}. Use absolute paths here; your agent working directory is deliberately empty.` : '') + '\n\nDialogue owns installs and development servers. Use dialogue_preview to inspect or queue runner operations, then finish your reply; queued runner work happens after your worker exits. Do not launch servers in bash. Do not claim a working UI from source import, HTTP readiness or a saved setup status.'];
       const agentEnv = this.agent.ompEnv();
       const childEnv = { ...process.env, ...this.env, ...agentEnv, DIALOGUE_ACTIVITY_FILE: activityFile, DIALOGUE_REPLY_FILE: replyFile, DIALOGUE_RUNNER_FILE: runnerFile,
         ...(readOnlyCwd ? { DIALOGUE_INSPECTION_ROOT: workspace.dir, DIALOGUE_READ_ATTACHMENTS: filesDir, ...(run.figma ? { DIALOGUE_READ_DESIGN: run.figma.snapshotPath } : {}) } : {}) };

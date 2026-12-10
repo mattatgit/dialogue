@@ -32,7 +32,7 @@ const { catalogHttp } = require('./server/catalog-http.js');
 // optional local configuration; keep the Figma credential out of every child
 // process (including Git hooks, terminals, preview setup and model probes).
 if (fs.existsSync(path.join(__dirname, '.env'))) process.loadEnvFile(path.join(__dirname, '.env'));
-const figmaToken = process.env.FIGMA_ACCESS_TOKEN;
+const figmaToken = process.env.DIALOGUE_NATIVE_VERSION ? undefined : process.env.FIGMA_ACCESS_TOKEN;
 delete process.env.FIGMA_ACCESS_TOKEN;
 
 const ROOT = __dirname;
@@ -119,6 +119,7 @@ agentAuth.on('model', (userId) => {
 const requests = new WorkspaceRequests({
   root: REQUESTS_ROOT, workspacesRoot: WORKSPACES_ROOT, agent: agentAuth, runtime: workers,
   configPath: path.join(ROOT, 'omp', 'config.yml'), activityExtension: path.join(ROOT, 'omp', 'activity.js'), figmaToken,
+  localFigmaOwner: localV2 ? accounts.ownerId : null, renderFigma: localV2,
   internalOrigin: accountsConfig.origin
 });
 const watchers = new WatchRegistry();
@@ -709,6 +710,8 @@ async function handleAgentApi(req, res, pathname) {
   return false;
 }
 
+const figmaRoute = /^\/api\/workspaces\/([^/]+(?:\/[^/]+)?)\/requests\/([0-9a-f-]{36})\/figma(\/export)?$/;
+
 async function handleApi(req, res, url) {
   const pathname = url.pathname;
   if (design) {
@@ -717,7 +720,7 @@ async function handleApi(req, res, url) {
     // The Figma capability requires its independently authenticated running
     // request. All other V1 project, import, terminal and workspace APIs stay
     // outside this local profile's surface.
-    if (!(req.method === 'GET' && /^\/api\/workspaces\/[^/]+\/[^/]+\/requests\/[0-9a-f-]{36}\/figma(?:\/export)?$/.test(pathname) && url.searchParams.has('access'))) return false;
+    if (!(req.method === 'GET' && figmaRoute.test(pathname) && url.searchParams.has('access'))) return false;
   }
   if (await handleCatalog(req, res, url)) return true;
   if (!['GET', 'HEAD'].includes(req.method)) {
@@ -917,7 +920,7 @@ async function handleApi(req, res, url) {
   }
 
   // Short-lived, capability-scoped file inspection and configured asset export.
-  match = /^\/api\/workspaces\/([^/]+(?:\/[^/]+)?)\/requests\/([0-9a-f-]{36})\/figma(\/export)?$/.exec(pathname);
+  match = figmaRoute.exec(pathname);
   if (req.method === 'GET' && match) {
     let id;
     try {
@@ -1098,7 +1101,7 @@ async function requestHandler(req, res) {
 
     // Agent Figma URLs are existing short-lived capabilities scoped to one
     // running request. Their own verifier checks the secret and request state.
-    const internalFigma = req.method === 'GET' && /^\/api\/workspaces\/[^/]+(?:\/[^/]+)?\/requests\/[0-9a-f-]{36}\/figma(?:\/export)?$/.test(url.pathname) && url.searchParams.has('access');
+    const internalFigma = req.method === 'GET' && figmaRoute.test(url.pathname) && url.searchParams.has('access');
     const identity = accounts.identity(req);
     if (url.pathname.startsWith('/api/') && !internalFigma) {
       if (!identity) throw new AccountError(401, 'Sign in to Dialogue to continue.');
@@ -1221,7 +1224,15 @@ async function shutdown() {
   process.exit(0);
 }
 if (nativeVersion) {
-  process.stdin.resume();
+  // Only the AppKit parent owns this pipe. The web app receives status only.
+  const commands = require('node:readline').createInterface({ input: process.stdin });
+  commands.on('line', line => {
+    if (line.length > 4096) return;
+    try {
+      const {figmaToken: token} = JSON.parse(line);
+      if (typeof token === 'string' && /^[!-~]{0,2048}$/.test(token)) requests.figmaToken = token;
+    } catch { /* Ignore an incomplete native message. */ }
+  });
   process.stdin.once('end', shutdown);
 }
 if (launchId) {

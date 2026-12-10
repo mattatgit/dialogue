@@ -278,6 +278,7 @@ class LocalDesign {
       status: r.finishedAt ? r.status : 'running',
       anchor: r.anchor,
       figmaUrl: r.figmaUrl,
+      figmaLabel: r.figmaLabel,
       actor: authors.get(r.actor?.id) || (r.actor && { id: r.actor.id, name: r.actor.name }),
       createdAt: r.createdAt,
       finishedAt: r.finishedAt,

@@ -66,3 +66,7 @@ Build the separate private app with `python3 mac/build.py --workspace-loopback -
 6. Exercise personal-owner recovery with the independently held spare and member recovery with the designated administrator. Verify that earlier credentials, invitations and device sessions affected by recovery are denied. Record outcomes without codes, tokens or personal credentials.
 
 **Stage gate.** Physical passkey use, persistent sign-in, cancellation, invitation enrolment, revocation and recovery must be evidenced on two Macs before 4B begins. The owner-offline passive viewing test belongs to 4C.
+
+## Figma references across Macs
+
+The Mac reader has a separate internal candidate and a live-provider acceptance record. For Stage 4B, synchronise the canonical Figma URL and display label with the message. On Mac B, open the synced project with no Figma token and check the chip, conversation and previously verified preview. A new read on an authorised editor must use that user's own device credential. Inspect the transfer manifest for exclusion of credentials, local Figma attachments and temporary access URLs. Reopen on both Macs and check the reference still points to the original node. This cross-device check remains outstanding. [Mac Figma acceptance](STAGE-4-FIGMA.md)

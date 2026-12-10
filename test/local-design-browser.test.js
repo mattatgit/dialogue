@@ -235,6 +235,17 @@ test(
     await click('[data-confirm-figma]');
     assert.ok(await visible('[data-comment-figma-chip]'));
     await click('[data-comment-figma-remove]');
+    async function pasteDesign(text) {
+      await evaluate('(()=>{const d=new DataTransfer();d.setData("text/plain",'+JSON.stringify(text)+');document.querySelector("#review-comment").dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:d}));})()');
+    }
+    await pasteDesign('https://www.figma.com/design/Test123/Modal?node-id=invalid');
+    assert.equal(await visible('[data-comment-figma-chip]'),false);
+    assert.match(await evaluate('document.querySelector(".review-toast").textContent'),/Figma/);
+    await pasteDesign('Use https://www.figma.com/proto/Test123/Modal?node-id=1-2 here');
+    assert.ok(await visible('[data-comment-figma-chip]'));
+    assert.equal(await evaluate('document.querySelector("#review-comment").value'),'Use  here');
+    await click('[data-comment-figma-remove]');
+    await set('#review-comment','');
     const file = path.join(s.root, 'reference.png');
     await c.screenshot(file);
     const doc = await c.call('DOM.getDocument');

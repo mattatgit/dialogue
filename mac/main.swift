@@ -22,6 +22,16 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private let input = Pipe()
     private let handshake = Pipe()
     private var handshakeData = Data()
+    private var figmaConfigured = false
+    private var figmaStatus = ""
+    private var figmaStore: WorkspaceSessionStore {
+        #if DIALOGUE_WORKSPACE_PILOT
+        let account = workspaceAccount!.id // The backend starts only after workspace sign-in.
+        #else
+        let account = "local"
+        #endif
+        return WorkspaceSessionStore(service: bundle.bundleIdentifier! + ".figma", account: account)
+    }
     private var origin: URL?
     private var stopping = false
     private var quitting = false
@@ -316,6 +326,8 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         handshakeData.removeAll(); handshake.fileHandleForReading.readabilityHandler = nil
         startupTimeout?.invalidate()
         origin = url
+        do { try supplyFigmaToken(figmaStore.saved() ?? "") }
+        catch { figmaStatus = "Keychain could not supply your Figma token. Open Settings to reconnect." }
         // Main-frame presentation only. There is no native script-message handler.
         let js = "if(location.origin === " + jsString(ready.origin) + "){window.dialogueAppVersion=" + jsString(version) + ";}"
         view.configuration.userContentController.addUserScript(WKUserScript(source:js,injectionTime:.atDocumentStart,forMainFrameOnly:true))
@@ -325,6 +337,54 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         #if !DIALOGUE_WORKSPACE_PILOT
         updater.start()
         #endif
+    }
+
+    // Send credentials only over the process's existing private control pipe.
+    private func supplyFigmaToken(_ token: String) throws {
+        var message = try JSONEncoder().encode(["figmaToken": token])
+        message.append(10)
+        try input.fileHandleForWriting.write(contentsOf: message)
+        figmaConfigured = !token.isEmpty
+        figmaStatus = ""
+    }
+
+    private func publishFigmaStatus() {
+        guard let page = view.url, isShell(page), page.path == "/settings.html" else { return }
+        let state = figmaStatus.isEmpty ? (figmaConfigured ? "Token saved on this Mac" : "Connect to read design links") : figmaStatus
+        let js = "window.dialogueFigma=" + jsString(state) + ";window.dispatchEvent(new Event('dialogue:figma'));"
+        view.evaluateJavaScript(js, completionHandler:nil)
+    }
+
+    private func manageFigma() {
+        guard window.attachedSheet == nil else { return }
+        let sheet = NSAlert()
+        sheet.messageText = "Figma on this Mac"
+        sheet.informativeText = "Paste a Figma personal access token with File content (read) permission. Dialogue saves it in your Mac Keychain."
+        let field = NSSecureTextField(frame: NSRect(x:0,y:0,width:340,height:26))
+        field.placeholderString = "Figma access token"
+        field.setAccessibilityLabel("Figma access token")
+        sheet.accessoryView = field
+        sheet.window.initialFirstResponder = field
+        sheet.addButton(withTitle:"Save token")
+        sheet.addButton(withTitle:"Cancel")
+        if figmaConfigured { sheet.addButton(withTitle:"Disconnect") }
+        sheet.beginSheetModal(for:window) { response in
+            defer { field.stringValue = ""; self.publishFigmaStatus() }
+            do {
+                if response == .alertFirstButtonReturn {
+                    let token = field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard (1...2048).contains(token.utf8.count), token.utf8.allSatisfy({ (33...126).contains($0) }) else {
+                        self.figmaStatus = "Enter a valid Figma access token."
+                        return
+                    }
+                    try self.figmaStore.save(token)
+                    try self.supplyFigmaToken(token)
+                } else if response == .alertThirdButtonReturn {
+                    try self.figmaStore.clear()
+                    try self.supplyFigmaToken("")
+                }
+            } catch { self.figmaStatus = "Could not update the Figma connection. Check Keychain access and try again." }
+        }
     }
 
     private func jsString(_ s: String) -> String {
@@ -354,6 +414,11 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 #if !DIALOGUE_WORKSPACE_PILOT
                 updater.action()
                 #endif
+            }
+            if trusted(action.sourceFrame), action.targetFrame?.isMainFrame == true,
+               action.navigationType == .linkActivated, let page = webView.url, isShell(page),
+               page.path == "/settings.html", url.absoluteString == "dialogue-app://figma" {
+                manageFigma()
             }
             decisionHandler(.cancel); return
         }
@@ -403,6 +468,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
         publishUpdate()
+        publishFigmaStatus()
         #if DIALOGUE_ACCEPTANCE
         if let origin { runAcceptance(view:webView,origin:origin,support:support,version:version) }
         #endif

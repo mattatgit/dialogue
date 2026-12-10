@@ -199,6 +199,49 @@ test('targeted Figma frame data is staged outside the checkout and read by the c
   }
 });
 
+test('local Figma references supply the selected node and PNG to OMP and reopen without a credential', async () => {
+  const png = Buffer.from([137,80,78,71,13,10,26,10,0]);
+  let nodeType = 'FRAME';
+  const reads = [], renders = [];
+  const ctx = await fixture('change', {
+    token:'device-only-token',
+    reader: async (url, options) => {
+      reads.push(options.token);
+      const reference=require('../server/figma').parseFigmaUrl(url);
+      return { reference, data:{nodes:{'10:24':{document:{id:'10:24',type:nodeType,name:'Design '+nodeType,
+        absoluteBoundingBox:{width:2560,height:900},children:[{type:'TEXT',characters:'Choose a project'}]}}}} };
+    },
+    exporter: async (...args) => { renders.push(args);return {bytes:png,contentType:'image/png'}; }
+  });
+  try {
+    ctx.manager.localFigmaOwner='one';
+    ctx.manager.renderFigma=true;
+    const input={feedback:'Use the linked design',figmaUrl:'https://www.figma.com/proto/AbC123/Preview?node-id=10-24&t=temporary'};
+    await assert.rejects(ctx.manager.start(ctx.workspace,ctx.repo,input,{id:'two',name:'Guest'}),{status:403});
+    assert.equal(reads.length,0);
+    for (const type of ['FRAME','SECTION','COMPONENT']) {
+      nodeType=type;
+      const accepted=await ctx.manager.start(ctx.workspace,ctx.repo,input,{id:'one',name:'Owner'});
+      await ctx.manager.active.get(ctx.workspace.id).done;
+      const call=JSON.parse(await fsp.readFile(ctx.callLog,'utf8'));
+      assert.equal(call.design.data.nodes['10:24'].document.type,type);
+      const image=call.args.find(arg=>arg.startsWith('@') && arg.endsWith('/figma-reference.png'));
+      assert.ok(image && !image.startsWith('@'+ctx.workspace.dir+'/'));
+      assert.deepEqual(await fsp.readFile(image.slice(1)),png);
+      assert.equal(call.figmaTokenVisible,false);
+      assert.ok(!JSON.stringify(call).includes('device-only-token'));
+      const reopen=new WorkspaceRequests({...ctx.options,figmaToken:undefined});
+      await reopen.load();
+      const record=(await reopen.conversationRecords(ctx.workspace.id)).find(r=>r.id===accepted.id);
+      assert.equal(record.figmaUrl,'https://www.figma.com/design/AbC123?node-id=10-24');
+      assert.equal(record.figmaLabel,'Design '+type);
+      assert.ok(!JSON.stringify(record).includes('device-only-token'));
+    }
+    assert.deepEqual(reads,Array(3).fill('device-only-token'));
+    assert.deepEqual(renders,Array(3).fill(['AbC123','10:24','png',0.5,{token:'device-only-token'}]));
+  } finally {await ctx.manager.shutdown();await ctx.cleanup();}
+});
+
 test('shallow Figma file outline can inspect full selected frames only while the request is active', async () => {
   const outline = { name: 'Website', document: { id: '0:0', children: [
     { id: '0:1', name: 'Page', children: [{ id: '10:24', name: 'Card frame' }] }
