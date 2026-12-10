@@ -1,5 +1,5 @@
 // Register the shared canvas and conversation listeners before announcing the workspace.
-import { loadDesignPrompt } from './prototype-review.mjs';
+import { loadDesignPrompt, setDesignViewport, availableCanvasViewport } from './prototype-review.mjs';
 import { navigationItems } from './design-navigation.mjs';
 import { $, node, api, menu, duplicate, confirmAction, message } from './design-shell.mjs';
 if (document.readyState === 'loading')
@@ -129,6 +129,7 @@ async function preview(force = false) {
     return;
   }
   if (result.url) {
+    setDesignViewport(result.fixedViewport, project.type === 'Website');
     frame.dataset.revision = result.revision;
     frame.dataset.managed = String(!!result.managed);
     if (!host.hasAttribute('data-awaiting-layout')) state.hidden = true;
@@ -237,7 +238,7 @@ function renderCheckpoints() {
       if (!await confirmAction('Restore this checkpoint?', 'Your later checkpoints will stay in History.', 'Restore')) return;
       restore.disabled = true;
       try {
-        await api(base + '/restore/' + r.id, {});
+        await api(base + '/restore/' + r.id, {canvasViewport: availableCanvasViewport()});
         await returnToConversation();
         await refresh(true);
       } catch (e) {message(e.message); restore.disabled = false;}
@@ -281,7 +282,11 @@ try {
     window.history.replaceState({}, '', location.pathname + '?id=' + encodeURIComponent(id));
     const ready = loadDesignPrompt(project.prompt);
     const data = await api(base + '/conversation');
-    if (ready && !data.requests.length) $('[data-comment-form]').requestSubmit();
+    if (ready && !data.requests.length) {
+      // Projects opens by animating the canvas width. Capture its settled size for the first request.
+      await Promise.allSettled(canvas.getAnimations().filter(a => a.animationName === 'open-project').map(a => a.finished));
+      $('[data-comment-form]').requestSubmit();
+    }
   }
   timer = setInterval(() => {
     if (!document.hidden) refresh().catch((e) => message(e.message));

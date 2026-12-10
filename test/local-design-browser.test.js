@@ -169,6 +169,19 @@ test(
     const get = async () => (await s.call(base)).project;
     const first = (await get()).latest;
     assert.ok(first);
+    const canvasSize = () => evaluate("(()=>{const s=document.querySelector('.review-scroll');return [s.offsetWidth,s.offsetHeight]})()");
+    const frameSize = () => evaluate("(()=>{const f=document.querySelector('[data-review-frame]');return [f.offsetWidth,f.offsetHeight]})()");
+    const sizeAtSubmit = await canvasSize();
+    assert.deepEqual(await frameSize(), sizeAtSubmit);
+    const image = await fetch(s.origin + base + '/thumbnail/' + first, {headers:s.owner.headers});
+    const png = Buffer.from(await image.arrayBuffer());
+    assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)], sizeAtSubmit);
+    for (const z of [.5, 1.5, 1]) {
+      await evaluate("(()=>{const s=document.querySelector('[aria-label=\"Preview zoom\"]');s.value='"+z+"';s.dispatchEvent(new Event('change'))})()");
+      assert.deepEqual(await frameSize(), sizeAtSubmit);
+      const displayed = await evaluate("document.querySelector('[data-review-frame]').getBoundingClientRect().width");
+      assert.ok(Math.abs(displayed - sizeAtSubmit[0]*z) < 1);
+    }
     await click('[data-mode-button=test]');
     assert.equal(await visible('.review-tools'), false);
     await click('[data-mode-button=comment]');

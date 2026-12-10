@@ -200,7 +200,7 @@ class LivePreviews {
   }
 
   scheduleShot(entry, delayMs) {
-    if (!this.previews.available) return;
+    if (!this.previews.available || entry.captureThumbnail === false) return;
     clearTimeout(entry.shotTimer);
     entry.shotTimer = setTimeout(() => {
       entry.shotTimer = null;

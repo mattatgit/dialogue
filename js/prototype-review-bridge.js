@@ -40,9 +40,21 @@
     const children = [...(document.body?.children || [])].filter(usable);
     return children.length === 1 ? children[0] : null;
   }
+  function isolatedComponent(el) {
+    if (!el) return false;
+    if (el.matches('[data-dialogue-root], .landline-device, .landline')) return true;
+    if (document.documentElement.scrollHeight > innerHeight + 1 || document.documentElement.scrollWidth > innerWidth + 1) return false;
+    // A page landmark can have siblings such as a header or footer. Never clip those away.
+    for (let node = el; node && node !== document.body; node = node.parentElement) {
+      if ([...node.parentElement.children].some(sibling => sibling !== node && usable(sibling))) return false;
+    }
+    return true;
+  }
   function layout() {
     const el = root();
     send('layout', {
+      isolatedComponent: isolatedComponent(el),
+      hasShadow: !!el && getComputedStyle(el).boxShadow !== 'none',
       origin: el ? rect(el) : { x: 0, y: 0, width: innerWidth, height: innerHeight },
       radius: el ? cornerRadius(el) : { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
       viewport: { width: innerWidth, height: innerHeight },

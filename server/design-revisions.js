@@ -9,6 +9,8 @@ const { outputTarget, copyBrowserOutput } = require('./browser-output.js');
 const { readProjectFile } = require('./project-files.js');
 const { previewBrowser, until } = require('./browser-driver.js');
 
+const { desktopViewport } = require('../js/design-viewport.mjs');
+
 async function git(dir, args, env = {}) {
   const result = await exec('git', ['-c', 'core.hooksPath=/dev/null', '-C', dir, ...args], {
     env: {
@@ -117,9 +119,9 @@ async function verifyRevision(service, project, repo, rev, signal) {
     browserDir = await workers.directory('design-verification');
     browser = await previewBrowser(workers, browserDir, { project: project.id, phase: 'checkpoint' }, signal);
     const url = 'http://' + token + '.preview.localhost:' + port + recipe.entry;
+    const verificationViewport = recipe.viewport || rev.canvasViewport || desktopViewport;
     await browser.call('Emulation.setDeviceMetricsOverride', {
-      width: 370,
-      height: 722,
+      ...verificationViewport,
       deviceScaleFactor: 1,
       mobile: false
     });
@@ -150,7 +152,8 @@ async function verifyRevision(service, project, repo, rev, signal) {
       const meta = JSON.parse(await readProjectFile(dir, path.join(dir, '.dialogue', 'project.json'), 4096));
       if (['Website', 'Prototype'].includes(meta.type)) classification = meta.type;
     } catch {}
-    return { state: 'verified', browserOutput: hasOutput, entry: recipe.entry, classification };
+    return { state: 'verified', browserOutput: hasOutput, entry: recipe.entry, classification,
+      verificationViewport, fixedViewport: recipe.viewport || null };
   } finally {
     signal?.removeEventListener('abort', cancelRunner);
     proxy.unregister(registration);

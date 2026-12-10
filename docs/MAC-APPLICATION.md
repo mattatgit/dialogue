@@ -93,3 +93,13 @@ To repeat the packaged checks on a Mac desktop, run the following with a fresh d
 node mac/tests/workflow.cjs "$APP" "$PROFILE" preview-lifecycle
 node mac/tests/background-windows.cjs "$APP" "$PROFILE"
 ```
+
+### Prototype viewport
+
+Local previews use the canvas width and height in CSS pixels for responsive layout. Canvas zoom magnifies that layout without changing its media queries. At 100%, one prototype CSS pixel occupies one canvas CSS pixel. Oversized artboards can be scrolled.
+
+For a fixed artboard, set an optional `"viewport": {"width": 1440, "height": 900}` in the revision’s `.dialogue/preview.json`. Use the intended device or design-frame size. A modal can keep its own intrinsic dimensions inside a responsive page. Existing recipes use responsive layout automatically.
+
+Dialogue sends the viewport to the agent and verifies each checkpoint with the same logical dimensions captured at submission, applying a new artboard size if the revision declares one. Responsive previews follow subsequent window resizes. Headless requests without a canvas use a 1280 × 800 desktop viewport. Artboard settings travel with the revision through History and duplication.
+
+Internal build 2.0.8 (20009) was checked with the packaged runtime, a disposable model provider and an instrumented AppKit/WKWebView window. The saved Figma modal measured 408 CSS pixels across both window sizes. A 320 × 568 phone and a 1440 × 900 desktop retained their artboards. A website changed from two columns in an 843px canvas to one at 637px. All four were checked at 50%, 100% and 150%. Native Select, Area and Arrow submissions preserved their viewport coordinates. The bundled agent’s context and headless PNG dimensions matched for follow-up edits in all four projects.

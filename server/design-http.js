@@ -79,7 +79,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
       }
       if (op === 'preview') {
         const granted = design.grant(b, rev, who, headersFor(req));
-        if (granted) return json({ url: granted, revision: rev.id });
+        if (granted) return json({ url: granted, revision: rev.id, fixedViewport: rev.fixedViewport || null });
         // Only the owner may run a managed-only revision. Keep historical
         // and teammate viewing completely independent of agent/runner startup.
         if (
@@ -105,6 +105,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
               repo,
               isDefault: false,
               readOnly: true,
+              captureThumbnail: false, // Its immutable checkpoint already has the verified thumbnail.
               head: async () => rev.sha
             },
             () => {}
@@ -136,6 +137,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
             return json({
               url: design.proxy.urlFor(key, { headers: headersFor(req) }).replace(/\/$/, '') + rev.entry,
               revision: rev.id,
+              fixedViewport: rev.fixedViewport || null,
               managed: true
             });
           } finally {
@@ -196,6 +198,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
                 feedback: old.feedback,
                 figmaUrl: old.figmaUrl,
                 anchor: old.anchor,
+                canvasViewport: old.canvasViewport,
                 attachments
               })
             },
@@ -203,7 +206,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
           );
         } else if (op === 'requests')
           return json({ request: await design.startEdit(b, who, await body()) }, 202);
-        else if (op === 'restore') return json({ checkpoint: await design.restore(b, revision) });
+        else if (op === 'restore') return json({ checkpoint: await design.restore(b, revision, (await body()).canvasViewport) });
         else throw new CatalogError(404, 'Unknown project action.');
         return json({ ok: true });
       });

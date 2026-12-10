@@ -366,6 +366,9 @@ html[data-local-design] {
   border-bottom: 1px solid var(--design-line);
   background: #fff;
 }
+/* Only the calculated scroll plane determines the pan range. A CSS transform
+   otherwise contributes the iframe’s unscaled bounds as scroll overflow. */
+.design-editor .review-plane { overflow: clip; }
 .design-editor .review-scroll {
   top: 56px;
 }

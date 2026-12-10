@@ -2,9 +2,14 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { CatalogError } = require('./catalog.js');
+const { desktopViewport, validViewport } = require('../js/design-viewport.mjs');
 const { createOrigin, git, restoreTree, verifyRevision, savedOutput } = require('./design-revisions.js');
 
 const problem = (status, message) => new CatalogError(status, message);
+function requestViewport(size) {
+  if (!validViewport(size)) throw problem(400, 'Invalid canvas viewport dimensions.');
+  return {width:size.width, height:size.height};
+}
 function projectName(name) {
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 160 || /[\x00-\x1f]/.test(name))
     throw problem(400, 'Enter a project name of up to 160 characters.');
@@ -121,7 +126,7 @@ class LocalDesign {
       this.pending.delete(id);
     }
   }
-  async checkpoint(b, repo, work, label, request = null, force = false, saveOnly = null, signal) {
+  async checkpoint(b, repo, work, label, request = null, force = false, saveOnly = null, signal, canvasViewport) {
     const tree = await repo.draftTree(work);
     const current = (await this.catalog.snapshot()).builds.find((row) => row.id === b.id);
     const previous = current.history.at(-1);
@@ -137,6 +142,7 @@ class LocalDesign {
       at: new Date().toISOString(),
       label: label.slice(0, 180),
       request,
+      canvasViewport: canvasViewport || previous?.canvasViewport || desktopViewport,
       state: 'checking',
       browserOutput: false
     };
@@ -185,7 +191,8 @@ class LocalDesign {
       record.id,
       false,
       record.status === 'completed' ? null : record.error || 'The request stopped before verification.',
-      signal
+      signal,
+      record.canvasViewport
     );
   }
   async recoverOwnerDraft(b) {
@@ -221,26 +228,34 @@ class LocalDesign {
     }
     const { repo, work } = await this.engine(b);
     const later = this.requests.list(work.id).some((r) => r.status === 'completed');
+    const canvas = requestViewport(input.canvasViewport ?? desktopViewport);
+    const fixed = b.history.find(r => r.id === b.latest)?.fixedViewport;
+    const layout = fixed || canvas;
     const instructions =
       'Use site/ for browser files and .dialogue/preview.json for the recipe. Keep private source and configuration outside browser output. Bundle recipes use a finite start command and browserOutput.directory. Never run a dev server or publish to GitHub. Dialogue checks the finished revision and takes its screenshot headlessly. Leave visual verification to Dialogue. Do not open a browser, launch a native WebKit window, or create a screenshot helper.';
     const feedback = input.feedback;
     if (typeof feedback !== 'string' || !feedback.trim() || feedback.length > 16000)
       throw problem(400, 'Enter a message of up to 16,000 characters.');
-    work.conversationContext = { project: { name: b.name } };
+    work.conversationContext = { project: { name: b.name }, preview: {
+      layout: fixed ? 'fixed artboard' : 'responsive', width: layout.width, height: layout.height,
+      units: 'CSS pixels', availableCanvas: canvas
+    } };
     work.localDesignInstructions =
       instructions +
+      ' Preserve Figma dimensions and component spacing. Canvas zoom is independent of CSS layout. Use responsive layout for websites. For a fixed phone or desktop artboard set viewport: {width, height} in .dialogue/preview.json in CSS pixels. Keep individual components at their intended size. A component’s bounds alone do not specify the whole browser viewport.' +
       (!later
         ? ' From the initial request, write {"type":"Prototype"} or {"type":"Website"} in .dialogue/project.json.'
         : '');
-    return this.requests.start(work, repo, { ...input, feedback }, identity.user);
+    return this.requests.start(work, repo, { ...input, feedback }, identity.user, { canvasViewport: canvas });
   }
-  async restore(b, id) {
+  async restore(b, id, canvasViewport) {
     const chosen = b.history.find((r) => r.id === id);
     if (!chosen) throw problem(404, 'Checkpoint not found.');
+    const size = requestViewport(canvasViewport ?? chosen.canvasViewport ?? desktopViewport);
     const { repo, work } = await this.engine(b);
-    await this.checkpoint(b, repo, work, 'Draft before restore');
+    await this.checkpoint(b, repo, work, 'Draft before restore', null, false, null, null, size);
     await restoreTree(work, repo, chosen.sha);
-    return this.checkpoint(b, repo, work, 'Restored ' + chosen.label, null, true);
+    return this.checkpoint(b, repo, work, 'Restored ' + chosen.label, null, true, null, null, size);
   }
   view(b, identity) {
     const latest = b.history.find((r) => r.id === b.latest);

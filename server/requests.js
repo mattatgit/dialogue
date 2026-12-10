@@ -300,7 +300,7 @@ class WorkspaceRequests extends EventEmitter {
   }
 
 
-  async start(workspace, repo, input, actor = null, { displayFeedback } = {}) {
+  async start(workspace, repo, input, actor = null, { displayFeedback, canvasViewport } = {}) {
     if (workspace.kind !== 'branch') throw new RequestError(409, 'Only branch workspaces can receive feedback.');
     const fields = validate(input);
     const uploads = fields.uploads; delete fields.uploads;
@@ -359,6 +359,7 @@ class WorkspaceRequests extends EventEmitter {
     }
     const record = {
       id: requestId, workspaceId: workspace.id, ...fields, status: 'running',
+      ...(canvasViewport ? { canvasViewport } : {}),
       ...(displayFeedback ? { displayFeedback: String(displayFeedback).slice(0,16000) } : {}),
       ...(actor ? { actor: { id: actor.id, name: actor.name } } : {}),
       model: this.agent.model, createdAt: new Date().toISOString(), startedAt: null,

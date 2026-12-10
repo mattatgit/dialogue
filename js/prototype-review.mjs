@@ -1,4 +1,5 @@
 import { stageGeometry, rootClipPath, rectFromPoints, validRect, safeSelection, clamp, placeComment } from './review-model.mjs';
+import { canvasViewport, canvasGeometry, validViewport } from './design-viewport.mjs';
 import { readGrid, writeGrid } from './review-preferences.mjs';
 import { replyMarkdown } from './reply-markdown.mjs';
 
@@ -17,7 +18,18 @@ const annotationComposer = $('[data-annotation-form]'), annotationFeedback = $('
 const annotationSend = annotationComposer.querySelector('.composer-send');
 const annotationFigmaChip = $('[data-annotation-figma-chip]');
 const shape = $('[data-selection-rect]'), arrow = $('[data-selection-arrow]');
-const viewport = { width: 370, height: 722 };
+// The hosted legacy rail retains its original device. Local projects negotiate layout per revision.
+let viewport = localDesign ? canvasViewport(scroll.offsetWidth, scroll.offsetHeight) : { width: 370, height: 722 };
+let fixedViewport = null, pageLayout = false, cropComponent = true;
+export function availableCanvasViewport() {
+  // Outer bounds stay constant if zoom makes a non-overlay scrollbar appear.
+  return canvasViewport(scroll.offsetWidth, scroll.offsetHeight);
+}
+export function setDesignViewport(size, isWebsite) {
+  fixedViewport = validViewport(size) ? size : null;
+  pageLayout = isWebsite;
+  updateGeometry();
+}
 let viewScroll = { x: 0, y: 0 };
 let grid = readGrid(), origin = { x: 0, y: 0 }, rootRadius = {}, geometry, mode = 'test', tool = 'area';
 let active = null, requests = [], activity = null, historyWorkspaceId = null, anchor = null, drag = null, figmaUrl = null;
@@ -50,24 +62,28 @@ async function json(url) {
 function updateGeometry() {
   if (!active) return;
   const width = scroll.clientWidth, height = scroll.clientHeight;
-  const contentWidth = Math.max(width, 220), contentHeight = Math.max(height, 300);
-  // Keep the prototype at its Interact-mode position when either side rail
-  // opens, so the canvas narrows without moving the preview itself.
-  const canvasShift = localDesign ? 0 : Math.max(0, canvas.getBoundingClientRect().left - 8);
-  const layoutWidth = Math.max(contentWidth + canvasShift, 220);
-  plane.style.width = `${contentWidth}px`; plane.style.height = `${contentHeight}px`;
-  const baseGeometry = stageGeometry(layoutWidth, contentHeight, viewport, origin);
+  if (!width || !height) return;
   if (localDesign) {
-    const zoom = Number(document.body.dataset.zoom || 1);
-    const delta = baseGeometry.scale*(zoom-1);
-    baseGeometry.x -= viewport.width*delta/2;
-    baseGeometry.y -= viewport.height*delta/2;
-    baseGeometry.scale *= zoom;
+    const size = fixedViewport || anchor?.viewport || availableCanvasViewport();
+    if (size.width !== viewport.width || size.height !== viewport.height) {
+      origin = {x:0, y:0};
+      rootRadius = {};
+    }
+    viewport = size;
+    geometry = canvasGeometry(width, height, viewport, origin, Number(document.body.dataset.zoom || 1));
+    plane.style.width = geometry.planeWidth + 'px';
+    plane.style.height = geometry.planeHeight + 'px';
+  } else {
+    const canvasShift = Math.max(0, canvas.getBoundingClientRect().left - 8);
+    const contentWidth = Math.max(width, 220), contentHeight = Math.max(height, 300);
+    plane.style.width = contentWidth + 'px';
+    plane.style.height = contentHeight + 'px';
+    const base = stageGeometry(contentWidth + canvasShift, contentHeight, viewport, origin);
+    geometry = {...base, x: base.x - canvasShift, gridX: base.gridX - canvasShift};
   }
-  geometry = { ...baseGeometry, x: baseGeometry.x - canvasShift, gridX: baseGeometry.gridX - canvasShift };
   Object.assign(host.style, { width: `${viewport.width}px`, height: `${viewport.height}px`,
     left: `${geometry.x}px`, top: `${geometry.y}px`, transform: `scale(${geometry.scale})`,
-    clipPath: rootClipPath(viewport, origin, rootRadius) });
+    clipPath: cropComponent ? rootClipPath(viewport, origin, rootRadius) : 'none' });
 
   // Use the browser's *rendered* transform geometry for grid registration.
   // Safari can quantize a transformed iframe and its clip edge slightly
@@ -87,7 +103,7 @@ function updateGeometry() {
 
   const rootWidth = origin.width > 0 ? origin.width : viewport.width;
   const prototypeCenterX = geometry.gridX + rootWidth * geometry.scale / 2;
-  $('.review-tools').style.left = `${prototypeCenterX}px`;
+  $('.review-tools').style.left = localDesign ? '50%' : `${prototypeCenterX}px`;
   const overlay = $('.review-grid');
   overlay.hidden = !grid.enabled;
   overlay.style.setProperty('--grid-color', grid.color);
@@ -140,7 +156,8 @@ function positionComposer() {
   if (anchor.type === 'arrow') {
     // The gesture starts at the comment box and ends at the pointed-to target.
     const terminal = planePoint(anchor.start);
-    const terminalX = terminal.x - scroll.scrollLeft, terminalY = terminal.y - scroll.scrollTop;
+    const terminalX = terminal.x + scroll.offsetLeft - scroll.scrollLeft;
+    const terminalY = terminal.y + scroll.offsetTop - scroll.scrollTop;
     const fitsRight = terminalX + width <= canvas.clientWidth - 8;
     const fitsLeft = terminalX - width >= 8;
     const x = clamp(fitsRight || !fitsLeft ? terminalX : terminalX - width, 8, Math.max(8, canvas.clientWidth - width - 8));
@@ -223,7 +240,7 @@ function openComment(value) {
 function clearAnchor() {
   anchor = null; clearShapes(); annotationComposer.hidden = true; annotationFeedback.value = '';
   annotationFigmaUrl = null; annotationFigmaChip.hidden = true; $('[data-annotation-status]').hidden = false;
-  if (localDesign) dockComment(false);
+  if (localDesign) { dockComment(false); updateGeometry(); }
   delete annotationComposer.dataset.anchorType;
   annotationComposer.style.removeProperty('--arrow-terminal-x'); annotationComposer.style.removeProperty('--arrow-terminal-y');
   updateComposerState();
@@ -511,12 +528,22 @@ addEventListener('message', event => {
     || event.origin !== new URL(frame.src).origin || m?.scope !== 'dialogue-review' || m.channel !== channel) return;
   if (frame.dataset.managed === 'true') return;
   if (m.type === 'layout' && validRect(m.origin) && m.origin.width > 0 && m.origin.height > 0) {
+    if (localDesign && (m.viewport?.width !== viewport.width || m.viewport?.height !== viewport.height)) return;
     bridgeReady = true;
     $('button[data-tool="selection"]').disabled = !!viewedSnapshot || !active?.terminal;
     if (!toolChosen && !viewedSnapshot && active?.terminal) setTool('selection');
     viewScroll = { x: clamp(m.scroll?.x, 0, 100000), y: clamp(m.scroll?.y, 0, 100000) };
     origin = { x: clamp(m.origin.x, -viewport.width, viewport.width), y: clamp(m.origin.y, -viewport.height, viewport.height),
       width: clamp(m.origin.width, 0, viewport.width * 4), height: clamp(m.origin.height, 0, viewport.height * 4) };
+    if (localDesign) {
+      // A website, a scrolling document or a fixed artboard owns its whole viewport.
+      // Measure isolated components separately to centre them without moving their DOM.
+      const contained = origin.x >= 0 && origin.y >= 0 &&
+        origin.x + origin.width <= viewport.width + 0.5 && origin.y + origin.height <= viewport.height + 0.5;
+      const component = !fixedViewport && !pageLayout && m.isolatedComponent && contained;
+      if (!component) origin = {x:0, y:0, ...viewport};
+      cropComponent = component && !m.hasShadow;
+    }
     rootRadius = m.radius && typeof m.radius === 'object' ? m.radius : {};
     updateGeometry();
     if (localDesign) {
@@ -600,7 +627,8 @@ async function submitMessage(event, form, input, button) {
   if (!input.value.trim() || button.disabled || !active?.terminal || viewedSnapshot) return;
   const annotated = form === annotationComposer;
   const design = annotated ? annotationFigmaUrl : figmaUrl;
-  const body = { feedback: input.value, ...(annotated && anchor ? { anchor } : {}), ...(design ? { figmaUrl: design } : {}), attachments: annotated ? [] : attachedFiles };
+  const available = annotated && !fixedViewport && anchor ? anchor.viewport : availableCanvasViewport();
+  const body = { feedback: input.value, ...(localDesign ? {canvasViewport: available} : {}), ...(annotated && anchor ? { anchor } : {}), ...(design ? { figmaUrl: design } : {}), attachments: annotated ? [] : attachedFiles };
   submitting = true; followsLatest = true;
   updateComposerState();
   try {
@@ -689,7 +717,7 @@ $('[data-return-current]').addEventListener('click', async () => {
   } catch (error) { toast(error.message); }
 });
 scroll.addEventListener('scroll', positionComposer);
-new ResizeObserver(updateGeometry).observe(canvas);
+new ResizeObserver(updateGeometry).observe(localDesign ? scroll : canvas);
 if (localDesign) new ResizeObserver(() => {
   if (anchor && !annotationComposer.hidden) positionComposer();
 }).observe(annotationComposer);
