@@ -80,13 +80,14 @@ function savedOutput(data, id, rev) {
   const root = path.join(data, 'browser-revisions', id, rev.id, 'site');
   return { kind: 'static', root, boundary: root, published: true };
 }
-async function verifyRevision(service, project, repo, rev) {
+async function verifyRevision(service, project, repo, rev, signal) {
   const { data, workers, proxy, port } = service;
   const dir = path.join(data, 'setup', project.id, 'verify-' + rev.id);
   const destination = path.join(data, 'browser-revisions', project.id, rev.id);
   await fs.mkdir(destination, { recursive: true, mode: 0o700 });
   const registration = 'verify:' + rev.id;
   let runner, browser, browserDir;
+  const cancelRunner = () => { runner?.stop().catch(() => {}); };
   try {
     await repo.checkoutSetupTree(dir, rev.sha);
     const parsed = parseRecipe(await readProjectFile(dir, path.join(dir, RECIPE_PATH)));
@@ -100,6 +101,8 @@ async function verifyRevision(service, project, repo, rev) {
       attribution: { project: project.id, phase: 'checkpoint' },
       localV2: true
     });
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', cancelRunner, { once: true });
     await runner.start();
     let target = runner.target;
     const hasOutput = target.kind === 'static' || !!recipe.browserOutput;
@@ -112,7 +115,7 @@ async function verifyRevision(service, project, repo, rev) {
     }
     const token = proxy.register(registration, () => target);
     browserDir = await workers.directory('design-verification');
-    browser = await previewBrowser(workers, browserDir, { project: project.id, phase: 'checkpoint' });
+    browser = await previewBrowser(workers, browserDir, { project: project.id, phase: 'checkpoint' }, signal);
     const url = 'http://' + token + '.preview.localhost:' + port + recipe.entry;
     await browser.call('Emulation.setDeviceMetricsOverride', {
       width: 370,
@@ -149,6 +152,7 @@ async function verifyRevision(service, project, repo, rev) {
     } catch {}
     return { state: 'verified', browserOutput: hasOutput, entry: recipe.entry, classification };
   } finally {
+    signal?.removeEventListener('abort', cancelRunner);
     proxy.unregister(registration);
     try {
       await browser?.close();

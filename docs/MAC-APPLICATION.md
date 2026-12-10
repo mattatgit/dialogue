@@ -70,3 +70,26 @@ For the subsequent MacBook findings, V2.0.1 fixes, test coverage and retest step
 Internal DMG SHA-256: `db404b076776d022af3bf7efc05fc4aec9acfc4463146859ebebcccb4808bb12` (400,405,160 bytes). Keep the installer and evidence together. The update test uses a disposable profile and preserves the application signature after workload execution. The final installed workflow also checks that the saved managed preview opens while its provider is offline.
 
 After Install and Matt accept the Finder launch, browser callback, canvas interaction and a live edit, Architecture can consider Stage 4: invitation-based, passkey-first workspace identities and membership, followed by two-device project synchronisation with owner-only editing and conflict recovery. Validate those with disposable workspaces on both Macs before moving any real work.
+
+## Preview windows in 2.0.7 (build 20008)
+
+On 10 December 2026 the affected project’s OMP tool trace showed Swift commands creating a WKWebView in an NSWindow, bringing it in front and capturing its contents. The stock verifier in 2.0.6 already used the bundled headless Chromium and a private debugging pipe. A packaged replay without the agent-created helper produced no Chromium window.
+
+Packaged Mac project agents, installs and development servers now run with a narrow macOS profile denying the desktop services used to present windows and open applications. Project instructions direct the agent to leave visual verification to Dialogue. The app, provider sign-in and Dialogue’s own headless verifier keep their existing launch paths. Device-local project admission is still required. This policy addresses normal project jobs on the supported Mac and provides no general confinement guarantee.
+
+The canvas keeps its last verified revision during an edit. The owner’s managed server runs from a frozen worktree when the budget permits. On constrained configurations an already displayed document stays on the canvas while its server is paused. Cancel or quit interrupts a pending checkpoint browser and waits for worker cleanup. A successful managed revision has its own preview origin.
+
+| Office Mac acceptance | Result |
+| --- | --- |
+| Native window reproducer | An external WindowServer observer saw the control helper's WKWebView window. The identical helper presented zero windows inside the packaged agent, install and preview workers. |
+| Real build and edit | Two authorised GPT-6 Sol requests through a disposable packaged AppKit/WKWebView QA build. The first produced an interactive Signal desk card. The follow-up changed its heading, button and colour. The button responded before and after. The canvas retained the old frame in all 1,648 sampled animation frames before switching once. Both revisions verified. |
+| Desktop and cleanup | Metadata sampling detected no Swift, Chromium or agent window during either edit. The foreground monitor during the edit observed Dialogue. Both live verification browsers completed and the temporary worker registry was empty after quit. |
+| Final internal package | The local provider fixture exercised actual OMP writes, npm, a managed server, all three comment tools, a failed render, restore, cancellation during browser verification and quit during browser verification. The managed preview URL remained available during the pending revision. All nine browser records settled and all transient worker registrations were removed. App signature and disk image verified. |
+| Regression suite | 225 passed, zero failed or skipped. Interactive provider sign-in was covered by inherited tests. A fresh human login and a second physical Mac were outside this test. |
+
+To repeat the packaged checks on a Mac desktop, run the following with a fresh disposable profile under `/private/tmp`. The second command deliberately shows one small control window for one second.
+
+```sh
+node mac/tests/workflow.cjs "$APP" "$PROFILE" preview-lifecycle
+node mac/tests/background-windows.cjs "$APP" "$PROFILE"
+```

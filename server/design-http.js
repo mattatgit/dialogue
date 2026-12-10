@@ -89,8 +89,8 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
           !rev.browserOutput &&
           design.workers.mac.admitted(design.origin(id))
         ) {
-          if (design.requests.active.has(b.workspaceId))
-            return json({ url: null, message: 'The live preview will resume after this edit.' });
+          if (design.requests.active.has(b.workspaceId) && !design.canKeepManagedPreview())
+            return json({ url: null, hold: rev.id, message: 'The live preview will resume after this edit.' });
           const { repo } = await design.engine(b);
           const frozen = await repo.ensureWorkspace(rev.sha);
           const previous = design.managed.get(id);
@@ -114,7 +114,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
             await entry.runner?.starting;
             if (entry.runner?.state !== 'ready')
               throw new CatalogError(409, 'The live preview could not start.');
-            const key = 'owner-managed:' + id + ':' + who.session.hash;
+            const key = 'owner-managed:' + id + ':' + rev.id + ':' + who.session.hash;
             design.proxy.register(key, () => {
               if (
                 !design.accounts.db

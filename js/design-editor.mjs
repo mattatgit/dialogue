@@ -124,7 +124,12 @@ async function preview(force = false) {
   const sequence = ++previewSequence;
   const result = await api(base + '/preview' + (inspecting ? '/' + inspecting : ''));
   if (sequence !== previewSequence) return;
+  if (result.hold && shown && frame.dataset.revision === result.hold) {
+    renewAt = Date.now() + 1500;
+    return;
+  }
   if (result.url) {
+    frame.dataset.revision = result.revision;
     frame.dataset.managed = String(!!result.managed);
     if (!host.hasAttribute('data-awaiting-layout')) state.hidden = true;
     host.hidden = false;

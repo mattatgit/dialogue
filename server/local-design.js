@@ -121,7 +121,7 @@ class LocalDesign {
       this.pending.delete(id);
     }
   }
-  async checkpoint(b, repo, work, label, request = null, force = false, saveOnly = null) {
+  async checkpoint(b, repo, work, label, request = null, force = false, saveOnly = null, signal) {
     const tree = await repo.draftTree(work);
     const current = (await this.catalog.snapshot()).builds.find((row) => row.id === b.id);
     const previous = current.history.at(-1);
@@ -147,13 +147,14 @@ class LocalDesign {
     try {
       result = saveOnly
         ? { state: 'failed', error: saveOnly }
-        : await verifyRevision(this, b, repo, revision);
+        : await verifyRevision(this, b, repo, revision, signal);
     } catch (error) {
       result = { state: 'failed', error: error.message.slice(-1200) };
     }
     return this.catalog.mutate((data) => {
       const row = this.catalog.build(data, b.id);
       const entry = row.history.find((r) => r.id === id);
+      if (signal?.aborted) result = { state: 'failed', error: signal.reason.message };
       Object.assign(entry, result);
       if (result.state === 'verified' && row.history.at(-1)?.id === id) {
         row.latest = id;
@@ -172,7 +173,7 @@ class LocalDesign {
           }
     });
   }
-  async afterRequest(work, repo, record) {
+  async afterRequest(work, repo, record, signal) {
     const b = (await this.catalog.snapshot()).builds.find((b) => b.localDesign && b.workspaceId === work.id);
     if (!b || record.intent === 'discuss') return;
     if (!record.snapshotSha && record.status === 'completed') return;
@@ -183,7 +184,8 @@ class LocalDesign {
       record.displayFeedback || record.feedback,
       record.id,
       false,
-      record.status === 'completed' ? null : record.error || 'The request stopped before verification.'
+      record.status === 'completed' ? null : record.error || 'The request stopped before verification.',
+      signal
     );
   }
   async recoverOwnerDraft(b) {
@@ -204,15 +206,23 @@ class LocalDesign {
       this.opened.add(b.id);
     });
   }
+  // The displayed server uses an immutable checkpoint, separate from the editing tree.
+  // Retain it when the local budget has room for another revision to verify.
+  canKeepManagedPreview() {
+    const { counts, profiles, budget } = this.workers.config;
+    const memory = Math.max(profiles.agent.memory, profiles.provider.memory, profiles.install.memory,
+      profiles.preview.memory + profiles.browser.memory);
+    return counts.preview >= 2 && profiles.preview.memory + memory <= budget;
+  }
   async startEdit(b, identity, input) {
-    if (this.managed.has(b.id)) {
+    if (this.managed.has(b.id) && !this.canKeepManagedPreview()) {
       await this.live.close(this.managed.get(b.id));
       this.managed.delete(b.id);
     }
     const { repo, work } = await this.engine(b);
     const later = this.requests.list(work.id).some((r) => r.status === 'completed');
     const instructions =
-      'Use site/ for browser files and .dialogue/preview.json for the recipe. Keep private source and configuration outside browser output. Bundle recipes use a finite start command and browserOutput.directory. Never run a dev server or publish to GitHub.';
+      'Use site/ for browser files and .dialogue/preview.json for the recipe. Keep private source and configuration outside browser output. Bundle recipes use a finite start command and browserOutput.directory. Never run a dev server or publish to GitHub. Dialogue checks the finished revision and takes its screenshot headlessly. Leave visual verification to Dialogue. Do not open a browser, launch a native WebKit window, or create a screenshot helper.';
     const feedback = input.feedback;
     if (typeof feedback !== 'string' || !feedback.trim() || feedback.length > 16000)
       throw problem(400, 'Enter a message of up to 16,000 characters.');

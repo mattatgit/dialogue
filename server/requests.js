@@ -306,7 +306,7 @@ class WorkspaceRequests extends EventEmitter {
     const uploads = fields.uploads; delete fields.uploads;
     if (this.blocked.has(workspace.id) || this.blockedProjects.has(workspace.id.split('/')[0]) || this.saving.has(workspace.id)) throw new RequestError(409, 'Workspace is busy or being removed.');
     if (this.active.has(workspace.id)) throw new RequestError(409, 'A request is already running for this workspace.');
-    const run = { child: null, interrupted: null, done: null, stop: null, figma: null };
+    const run = { child: null, interrupted: null, done: null, stop: null, verification: new AbortController(), figma: null };
     run.ready = new Promise((resolve) => { run.signalReady = resolve; });
     this.active.set(workspace.id, run);
     try {
@@ -556,7 +556,8 @@ class WorkspaceRequests extends EventEmitter {
         run.figma = null;
       }
       if (this.afterLocalEdit) {
-        try { await this.afterLocalEdit(workspace, repo, record); }
+        try { await this.afterLocalEdit(workspace, repo, record, run.verification.signal);
+          if (run.interrupted) { record.status = 'failed'; record.error = run.interrupted; } }
         catch (error) { record.error = 'Checkpoint could not be saved: '+error.message; record.status = 'failed'; }
       }
       record.finishedAt = new Date().toISOString();
@@ -570,6 +571,7 @@ class WorkspaceRequests extends EventEmitter {
     const run = this.active.get(id);
     if (!run) return;
     run.interrupted = reason;
+    run.verification.abort(new Error(reason));
     run.stop?.('stop');
     await run.ready;
     if (run.done) await run.done;
