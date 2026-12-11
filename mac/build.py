@@ -66,6 +66,31 @@ def build_icon(chromium, work, resources):
 PILOT_ID = "studio.idealogue.Dialogue.WorkspacePilot"
 PILOT_DOMAINS = ["applinks:workspace-test.idealogue.studio", "webcredentials:workspace-test.idealogue.studio"]
 
+def verify_workspace_image(image, version, build_number):
+    """Check the signed app the tester actually receives, before the image is released."""
+    expected = {
+        "CFBundleName": "Dialogue Workspace Pilot",
+        "CFBundleDisplayName": "Dialogue Workspace Pilot",
+        "CFBundleIdentifier": PILOT_ID,
+        "CFBundleExecutable": "Dialogue",
+        "DialogueProfileName": "Dialogue Workspace Pilot",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": str(build_number),
+    }
+    with tempfile.TemporaryDirectory() as mount:
+        run("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-quiet",
+            "-mountpoint", mount, image)
+        try:
+            app = Path(mount) / "Dialogue Workspace Pilot.app"
+            with (app / "Contents/Info.plist").open("rb") as stream:
+                info = plistlib.load(stream)
+            for key, value in expected.items():
+                if info.get(key) != value:
+                    raise ValueError(f"Installer {key} is {info.get(key)!r}, expected {value!r}")
+            run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+        finally:
+            run("/usr/bin/hdiutil", "detach", "-quiet", mount)
+
 def workspace_entitlements(profile_path):
     profile = plistlib.loads(subprocess.check_output(["/usr/bin/security","cms","-D","-i",str(profile_path)]))
     import datetime
@@ -105,18 +130,18 @@ def build(args):
     out.mkdir(parents=True,exist_ok=True)
     files={name:obtain(name,cache) for name in PACKAGES}
     internal=not bool(args.identity)
-    name="Dialogue"
+    app_name="Dialogue"
     tag="Internal" if internal else "Release"
     if pilot:
-        name="Dialogue Workspace Pilot"
+        app_name="Dialogue Workspace Pilot"
         tag="WorkspacePilot"
     if args.acceptance: tag="Acceptance"
     if args.acceptance and not internal: raise ValueError("The acceptance harness is only available for an ad-hoc candidate")
     image=out/f"Dialogue-{version}-{tag}-arm64.dmg"
-    if image.exists() or (out/(name+".app")).exists(): raise FileExistsError("Choose an unused artifact directory")
+    if image.exists() or (out/(app_name+".app")).exists(): raise FileExistsError("Choose an unused artifact directory")
     with tempfile.TemporaryDirectory(dir=out) as temp:
         work=Path(temp)
-        app=work/(name+".app")
+        app=work/(app_name+".app")
         contents=app/"Contents"
         resources=contents/"Resources"
         code=resources/"Application"
@@ -134,13 +159,13 @@ def build(args):
             shutil.copytree(ROOT/"workspaces/assets",entry/"assets")
             for source in ["assets/fonts/InterTight-Latin.woff2","assets/design-v2/projects.svg",
                            "assets/design-v2/settings.svg","assets/settings-v2/design-systems.svg","assets/empty-states/projects.png"]:
-                name="InterTight.woff2" if source.endswith(".woff2") else Path(source).name
-                shutil.copyfile(ROOT/source,entry/"assets"/name)
+                asset_name="InterTight.woff2" if source.endswith(".woff2") else Path(source).name
+                shutil.copyfile(ROOT/source,entry/"assets"/asset_name)
             for source in ["mac/workspace-entry.html","mac/entry.css","workspaces/style.css","workspaces/index.js",
                            "css/design-v2.css","js/workspace-client.js","mac/workspace-relay.js"]:
                 shutil.copy2(ROOT/source,entry/Path(source).name)
-            for name in ["Line","Line323553"]:
-                shutil.copy2(ROOT/"workspaces/assets"/(name+".svg"),code/"assets/design-v2"/(name+".svg"))
+            for asset_name in ["Line.svg","Line323553.svg"]:
+                shutil.copy2(ROOT/"workspaces/assets"/asset_name,code/"assets/design-v2"/asset_name)
         unpack(files["node"],rt/"node",True)
         unpack(files["git"],rt/"git")
         unpack(files["python"],rt/"python",True)
@@ -161,7 +186,7 @@ def build(args):
         run(rt/"node/bin/node", rt/"node/lib/node_modules/npm/bin/npm-cli.js","ci","--ignore-scripts","--omit=dev","--prefer-offline","--no-audit","--no-fund","--cache",cache/"npm-cache",cwd=code)
         # Runtime services occupy the Mac account's private application support directory.
         info={"CFBundleIdentifier":"studio.idealogue.Dialogue"+("."+tag if internal else ""),
-              "CFBundleName":name,"CFBundleDisplayName":name,"CFBundleExecutable":"Dialogue",
+              "CFBundleName":app_name,"CFBundleDisplayName":app_name,"CFBundleExecutable":"Dialogue",
               "CFBundleIconFile":"Dialogue.icns",
               "CFBundlePackageType":"APPL","CFBundleVersion":str(args.build),"CFBundleShortVersionString":version,
               "LSArchitecturePriority":["arm64"],"LSMinimumSystemVersion":"26.0","NSHighResolutionCapable":True,
@@ -172,7 +197,7 @@ def build(args):
               "SUFeedURL":args.feed,"SUPublicEDKey":args.public_key,"SUEnableAutomaticChecks":True,
               "SUAutomaticallyUpdate":False,"SUScheduledCheckInterval":86400,"SUShowReleaseNotes":False}
         if pilot:
-            info.update({"CFBundleIdentifier":PILOT_ID, "CFBundleURLTypes":[{"CFBundleURLName":PILOT_ID,"CFBundleURLSchemes":["dialogue-workspace-pilot"]}], "DialogueProfileName":name,"SUEnableAutomaticChecks":False})
+            info.update({"CFBundleIdentifier":PILOT_ID, "CFBundleURLTypes":[{"CFBundleURLName":PILOT_ID,"CFBundleURLSchemes":["dialogue-workspace-pilot"]}], "DialogueProfileName":app_name,"SUEnableAutomaticChecks":False})
             for item in ["SUFeedURL","SUPublicEDKey"]:
                 info.pop(item,None)
             if args.workspace_profile: shutil.copyfile(args.workspace_profile,contents/"embedded.provisionprofile")
@@ -209,6 +234,8 @@ def build(args):
                 run("/usr/bin/xcrun","notarytool","submit",work/"candidate.dmg","--keychain-profile",args.notary_profile,"--wait")
                 run("/usr/bin/xcrun","stapler","staple",work/"candidate.dmg")
                 run("/usr/bin/xcrun","stapler","validate",work/"candidate.dmg")
+        if pilot:
+            verify_workspace_image(work/"candidate.dmg",version,args.build)
         (stage/app.name).rename(out/app.name)
         (work/"candidate.dmg").rename(image)
         print(image,flush=True)

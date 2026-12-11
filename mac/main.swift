@@ -173,7 +173,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func openPilotWorkspace() {
         guard let login=workspaceLogin, !signingIn else {return}
         signingIn=true
-        workspaceStatus.stringValue = "Finish signing in in your browser. You can cancel from the Workspace menu."
+        workspaceStatus.stringValue = "Checking for a saved workspace session…"
         Task {
             defer {signingIn=false}
             let invitation=pendingInvitation
@@ -187,7 +187,10 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                     else if workspaceAccount == nil {showWelcome();return}
                     else {throw NSError(domain:"DialogueWorkspace",code:401,userInfo:[NSLocalizedDescriptionKey:"Sign in again from workspace Settings."])}
                 }
-                else {account=try await login.signIn(invitation:invitation,expectedUser:workspaceAccount?.id)}
+                else {
+                    workspaceStatus.stringValue = "Opening your browser for sign-in. You can cancel from the Workspace menu."
+                    account=try await login.signIn(invitation:invitation,expectedUser:workspaceAccount?.id)
+                }
                 try await activateWorkspace(account)
                 if pendingInvitation != nil || connectFromBrowser {DispatchQueue.main.async { self.openPilotWorkspace() }}
             } catch {

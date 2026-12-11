@@ -1,4 +1,5 @@
 body.design-gallery { display:block; background:var(--design-canvas); margin:0; padding:0; }
 .design-surface { box-sizing:border-box; }
 dialog.card { border:0; color:#171717; max-height:calc(100vh - 40px); overflow:auto; }
+dialog.card:focus { outline:none; }
 dialog.card::backdrop { background:rgb(20 20 20 / 12%); }
