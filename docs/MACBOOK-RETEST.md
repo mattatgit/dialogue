@@ -145,6 +145,7 @@ This release uses the existing internal bundle identity, Application Support loc
 | Navigation and project tiles | Compare sidebar icon/text alignment with Figma and verify the tile hover is perceptible. |
 | Menus and keyboard focus | Check the effective left alignment of menu items. Give the model picker, Rename and Create Name controls their designed keyboard-focus appearance. |
 | Settings | Reconcile the username/passkey column and avatar layout. Polish the workspace member row and disabled invitation control. Production passkeys and invitations are deferred. |
+| Model connection dialogs | Matt requested a future visual and interaction polish pass after using Workspace Pilot 2.1.2 on 11 December. Review the connection screens together. He reported no specific sign-in failure. |
 | Editor actions | Check the Share chevron proportions, placement and dropdown alignment. |
 | Design systems | Decide how its unavailable or empty state should appear. Advanced management remains deferred. |
 | Test-build differences | The Stage 2 two-model list and restricted wording belonged to its scripted provider. Matt confirmed free-form editing and GPT-6.2 Sol in the installed V2.0.0 app. |
