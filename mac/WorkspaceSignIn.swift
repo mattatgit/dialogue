@@ -4,7 +4,16 @@ import AuthenticationServices
 import CryptoKit
 import Security
 
+struct PilotWorkspace: Decodable {
+    let id: String
+    let name: String
+    let role: String
+    let memberCount: Int
+}
 struct WorkspaceAccount: Decodable {
+    let workspace: PilotWorkspace
+    let homeWorkspace: String
+    let needsRecoveryCode: Bool
     let id: String
     let name: String
 }
@@ -53,8 +62,17 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         let (data,status) = try await request("api/account",token:token)
         if status == 401 { return nil }
         guard status == 200 else {throw WorkspaceIssue.message("The pilot workspace is unavailable. Your local files are still on this Mac.")}
-        let account = try JSONDecoder().decode(WorkspaceAccount.self,from:data)
-        guard account.id.range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil else {throw WorkspaceIssue.message("The service returned an invalid account.")}
+        struct Access: Decodable { let workspace: PilotWorkspace?; let needsRecoveryCode: Bool }
+        let access=try JSONDecoder().decode(Access.self,from:data)
+        guard access.workspace != nil, !access.needsRecoveryCode else {
+            _ = try await request("api/logout",body:[:],token:token)
+            return nil
+        }
+        guard let account = try? JSONDecoder().decode(WorkspaceAccount.self,from:data) else {
+            throw WorkspaceIssue.message("This Mac has no confirmed workspace. Open the current pilot service and check your membership, then retry.")
+        }
+        guard !account.needsRecoveryCode,
+              [account.id, account.homeWorkspace, account.workspace.id].allSatisfy({ $0.range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil }) else {throw WorkspaceIssue.message("The service returned an invalid account.")}
         return account
     }
     func existing() async throws -> WorkspaceAccount? {
@@ -124,11 +142,13 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
             _ = try await request("api/logout",body:[:],token:raw)
             throw WorkspaceIssue.message("Sign out of the current workspace before switching accounts.")
         }
+        let previous = try store.saved()
         do { try store.save(raw) }
         catch {
             _ = try? await request("api/logout",body:[:],token:raw)
             throw error
         }
+        if let previous, previous != raw { _ = try? await request("api/logout",body:[:],token:previous) }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         return account

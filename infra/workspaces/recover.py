@@ -53,6 +53,9 @@ def reconcile(db, plan):
         db.execute("DELETE FROM " + table)
     db.execute("UPDATE grants SET status='revoked' WHERE status='active'")
     db.execute("UPDATE users SET recovery_admin=NULL, generation=generation+1")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_recovery'").fetchone():
+        # A restored snapshot cannot establish that a secret is still current.
+        db.execute("UPDATE personal_recovery SET digest=NULL,confirmed=0")
     db.execute("DELETE FROM members")
     keep = {}
     for item in plan["credentials"]:

@@ -14,6 +14,8 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
     if (p === '/api/design/projects') {
       if (req.method === 'GET')
         return json({
+          ...(process.env.DIALOGUE_PILOT_NAME && { workspace: { name:process.env.DIALOGUE_PILOT_NAME,
+            shared:Number(process.env.DIALOGUE_PILOT_MEMBERS)>1,role:process.env.DIALOGUE_PILOT_ROLE } }),
           projects: (await design.catalog.snapshot()).builds
             .filter((b) => b.localDesign && !b.deleted && b.team === who.workspace.id)
             .map((b) => design.view(b, who))

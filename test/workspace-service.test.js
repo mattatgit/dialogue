@@ -71,22 +71,42 @@ test('two browser profiles create and join through the designed passkey flows', 
   }
   async function shown(b,text){await wait(b,text,()=>b.evaluate('document.body?.innerText.includes('+JSON.stringify(text)+')'));}
   const a=await browser();
-  const primary=await addKey(a,'internal');
-  await a.navigate(f.origin+'/admit#'+f.accounts.grant('admit').token);
+  await addKey(a,'internal');
+  await a.navigate(f.origin);
   await shown(a,'Welcome to Dialogue');
   const artwork=await a.evaluate(`Array.from(document.querySelectorAll('#screen img')).map(img=>({file:img.src.split('/').pop(),size:[img.offsetWidth,img.offsetHeight]}))`);
-  assert.deepEqual(artwork.map(x=>x.file),['DialogueLogo.svg','Team.svg','TriggerArrow.svg','Solo.svg','TriggerArrow.svg','Invite.svg','TriggerArrow.svg']);
-  assert.deepEqual(artwork.map(x=>x.size),[[32,32],[24,24],[24,24],[24,24],[24,24],[20,20],[24,24]]);
-  await click(a,'Create a workspace');
-  await shown(a,'Your name');
-  await a.evaluate('document.querySelectorAll("input")[0].value="Studio";document.querySelectorAll("input")[1].value="First tester"');
-  await click(a,'Create workspace');
-  await shown(a,'Add recovery passkey');
-  await a.call('WebAuthn.removeVirtualAuthenticator',{authenticatorId:primary.authenticatorId});
-  await addKey(a,'usb');
-  await click(a,'Add recovery passkey');
-  await shown(a,'Now test the key');
-  await click(a,'Test recovery passkey');
+  assert.deepEqual(artwork.map(x=>x.file),['DialogueLogo.svg','Team.svg','TriggerArrow.svg','Invite.svg','TriggerArrow.svg']);
+  assert.deepEqual(artwork.map(x=>x.size),[[32,32],[24,24],[24,24],[20,20],[24,24]]);
+  async function fill(browser,values) {
+    await browser.evaluate('document.querySelectorAll("#screen input").forEach((input,i)=>{input.value='+JSON.stringify(values)+'[i];input.dispatchEvent(new Event("input",{bubbles:true}));})');
+  }
+  async function capture(browser,name,hideSecret=false) {
+    const dir=process.env.DIALOGUE_ONBOARDING_SCREENSHOTS;
+    if(!dir)return;
+    fs.mkdirSync(dir,{recursive:true});
+    // Keep disposable invitations and recovery secrets out of the evidence.
+    if(name==='B1')await browser.evaluate('document.querySelectorAll("#screen input")[1].value=""');
+    const original=hideSecret && await browser.evaluate('document.querySelector(".linkrow code").textContent');
+    if(hideSecret)await browser.evaluate('document.querySelector(".linkrow code").textContent="••••–••••–••••–••••–••••–••••–••••–••••"');
+    await browser.screenshot(path.join(dir,name+'.png'));
+    if(hideSecret)await browser.evaluate('document.querySelector(".linkrow code").textContent='+JSON.stringify(original));
+    if(name==='B1')await browser.evaluate('document.querySelectorAll("#screen input")[1].value=draft.invite');
+  }
+  assert.equal(await a.evaluate('document.querySelector(".card").offsetWidth'),408);
+  await capture(a,'welcome');
+  await click(a,'Sign in');await shown(a,'Use this passkey');await capture(a,'C1');await click(a,'Cancel');
+  await a.navigate(f.origin+'/admit#'+f.accounts.grant('admit').token);
+  await shown(a,'Workspace name');await capture(a,'A1');
+  await a.evaluate('document.querySelector("input").focus()');
+  assert.equal(await a.evaluate('getComputedStyle(document.activeElement,"::placeholder").opacity'),'0');
+  await fill(a,['Studio','First tester']);await click(a,'Continue');await shown(a,'Use a saved passkey');await capture(a,'A2');
+  await click(a,'Back');assert.equal(await a.evaluate('document.querySelector("input").value'),'Studio');
+  await click(a,'Continue');await click(a,'Create a passkey');
+  await shown(a,'I’ve saved my code');await capture(a,'A3',true);
+  // Exercise feedback without writing a fixture secret into the designer's clipboard.
+  await a.evaluate('Object.defineProperty(navigator.clipboard,"writeText",{value:async value=>{if(value!==document.querySelector(".linkrow code").textContent)throw Error("Different code");}})');
+  await click(a,'Copy');await shown(a,'Copied');await click(a,'I’ve saved my code');
+  await click(a,'Workspace settings');await shown(a,'First tester');
   await click(a,'Invite to workspace');
   await shown(a,'Copy');
   const discarded=await a.evaluate('document.querySelector("input[readonly]").value');
@@ -104,7 +124,8 @@ test('two browser profiles create and join through the designed passkey flows', 
   const stray=await fetch(mac.url+'?'+new URLSearchParams({state:token(),code:token()}));
   assert.equal(stray.status,400);
   await a.navigate(f.origin+'/connect?'+params);
-  await click(a,'Connect');
+  await shown(a,'Open Projects');await a.navigate(await a.evaluate('location.href'));
+  await click(a,'Open Projects');
   const reply=await mac.result();
   assert.equal(reply.status,0,reply.error);
   const data={state,code:reply.code,port:mac.port,verifier};
@@ -122,16 +143,38 @@ test('two browser profiles create and join through the designed passkey flows', 
   const expired=await startReturn(exe,token(),0.3);
   assert.match((await expired.result()).error,/expired/);
   await assert.rejects(fetch(expired.url));
+  // A2 reuses an existing passkey and retains the requested workspace.
+  await a.navigate(f.origin+'/admit#'+f.accounts.grant('admit').token);
+  await shown(a,'Workspace name');await fill(a,['Second studio','First tester']);
+  await click(a,'Continue');await click(a,'Use a saved passkey');await click(a,'Use this passkey');
+  await shown(a,'Second studio is ready');await click(a,'Workspace settings');
+  await shown(a,'Second studio');
+  const second=f.accounts.db.prepare('SELECT id FROM workspaces WHERE name=?').get('Second studio').id;
+  const owner=f.accounts.db.prepare('SELECT user FROM members WHERE workspace=?').get(second).user;
+  const another=f.accounts.grant('invite',{workspace:second,issuer:owner}).token;
   await a.close(); browsers.splice(browsers.indexOf(a),1);
   const b=await browser();
   await addKey(b,'internal');
   await b.navigate(link);
   await shown(b,'Join Studio');
-  await b.evaluate('document.querySelector("input").value="Second tester"');
-  await click(b,'Join workspace');
-  await shown(b,'First tester');await shown(b,'Second tester');
+  await capture(b,'B1');
+  await fill(b,['Second tester',discarded]);await shown(b,'revoked');
+  assert.equal(await b.evaluate('Array.from(document.querySelectorAll("button")).find(x=>x.textContent==="Join workspace").disabled'),true);
+  await fill(b,['Second tester',link]);await click(b,'Join workspace');
+  await shown(b,'Use a saved passkey');await capture(b,'B2');await click(b,'Create a passkey');
+  await shown(b,'I’ve saved my code');await capture(b,'B3',true);await click(b,'I’ve saved my code');
+  await click(b,'Workspace settings');await shown(b,'First tester');await shown(b,'Second tester');
   assert.equal(await b.evaluate('document.body?.innerText.includes("Invite to workspace")'),false);
   assert.equal((await f.post('invite/preview',{token:new URL(link).hash.slice(1)})).status,410);
+  await b.call('Network.clearBrowserCookies');
+  await b.navigate(f.origin+'/invite#'+another);
+  await shown(b,'Join Second studio');await fill(b,['Second tester',another]);await click(b,'Join workspace');
+  await click(b,'Use a saved passkey');await click(b,'Use this passkey');
+  await shown(b,'Second studio is ready');
+  assert.equal(f.accounts.db.prepare('SELECT count(*) AS n FROM users').get().n,2);
+  await b.call('Network.clearBrowserCookies');await b.navigate(f.origin);
+  await click(b,'Sign in');await click(b,'Use this passkey');await shown(b,'Studio is ready');
+
 });
 
 test('the pilot session persists across process restarts in a separate disposable Keychain item', {

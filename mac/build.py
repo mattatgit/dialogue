@@ -160,7 +160,7 @@ def build(args):
               "SUFeedURL":args.feed,"SUPublicEDKey":args.public_key,"SUEnableAutomaticChecks":True,
               "SUAutomaticallyUpdate":False,"SUScheduledCheckInterval":86400,"SUShowReleaseNotes":False}
         if pilot:
-            info.update({"CFBundleIdentifier":PILOT_ID, "DialogueProfileName":name,"SUEnableAutomaticChecks":False})
+            info.update({"CFBundleIdentifier":PILOT_ID, "CFBundleURLTypes":[{"CFBundleURLName":PILOT_ID,"CFBundleURLSchemes":["dialogue-workspace-pilot"]}], "DialogueProfileName":name,"SUEnableAutomaticChecks":False})
             for item in ["SUFeedURL","SUPublicEDKey"]:
                 info.pop(item,None)
             if args.workspace_profile: shutil.copyfile(args.workspace_profile,contents/"embedded.provisionprofile")

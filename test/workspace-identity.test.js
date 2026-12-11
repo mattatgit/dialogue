@@ -22,7 +22,8 @@ function pilot(t) {
   async function create(kind='solo') {
     const owner=await register({kind,token:store.grant('admit').token,name:'Designer',workspace:'Test studio'});
     const workspace=store.account(owner.session).workspaces[0].id;
-    assert.throws(()=>store.invite(owner.session,workspace),/recovery passkey/);
+    assert.throws(()=>store.invite(owner.session,workspace),/recovery code/);
+    store.confirmRecovery(owner.session,store.recoveryCode(owner.session).code);
     const spare=await register({kind:'spare'},owner.session);
     await login(spare.device,owner.session,true);
     return {...owner,workspace,spare:spare.device};
@@ -138,6 +139,7 @@ test('an offline restore clears transient access and admits only independently r
   assert.throws(()=>op('restore',snapshot,restoredDb,'--review',plan));
   const restored=new WorkspaceIdentity({directory:restoredDir,origin:f.origin});
   try {
+    assert.equal(restored.db.prepare('SELECT count(*) AS n FROM personal_recovery WHERE digest IS NOT NULL OR confirmed<>0').get().n,0);
     assert.equal(restored.session(owner.raw,'web'),null);
     assert.equal(restored.session(member.raw,'web'),null);
     assert.throws(()=>restored.previewInvite(oldInvite.token),/revoked/);
@@ -149,4 +151,36 @@ test('an offline restore clears transient access and admits only independently r
     const {session}=await restored.signIn({challengeId:login.challengeId,credential:owner.device.authenticate(login.options,f.origin)});
     assert.equal(restored.account(restored.session(session,'web')).workspaces[0].role,'owner');
   } finally {restored.close();}
+});
+
+test('personal code and saved-passkey workspace lifecycle',async t=>{
+  const f=pilot(t),{store}=f;
+  const alice=await f.register({kind:'team',token:store.grant('admit').token,name:'Alice',workspace:'A'});
+  const setup=store.recoveryCode(alice.session);
+  assert.throws(()=>store.issueCode(alice.session,{challenge:proof(token()),state:token()}),/recovery setup/);
+  store.confirmRecovery(alice.session,setup.code);
+  assert.throws(()=>store.recoveryCode(alice.session),/already complete/);
+  const home=store.account(alice.session).workspace.id;
+  const permit=store.grant('admit').token;
+  const other=store.createForAccount(alice.session,'B',permit).workspace.id;
+  assert.equal(store.createForAccount(alice.session,'B',permit).workspace.id,other);
+  assert.notEqual(home,other);
+  const guest=await f.create('team');
+  const grant=store.invite(guest.session,guest.workspace);
+  const joined=store.join(alice.session,grant.token);
+  assert.equal(joined.workspace.id,guest.workspace);
+  assert.equal(store.join(alice.session,grant.token).workspace.id,guest.workspace);
+  assert.throws(()=>store.join(guest.session,grant.token),/already been used/);
+  assert.equal(joined.homeWorkspace,home);assert.equal(joined.id,alice.session.user);
+  assert.equal(joined.needsRecoveryCode,false);
+  const verifier=token(),state=token(),issued=store.issueCode(alice.session,{challenge:proof(verifier),state});
+  store.select(alice.session,home);
+  const mac=store.exchange({...issued,verifier});
+  assert.equal(store.account(store.session(mac,'mac')).workspace.id,guest.workspace);
+  const recovered=await f.register({kind:'personal-recover',token:setup.code});
+  assert.equal(recovered.session.user,alice.session.user);
+  assert.equal(store.session(mac,'mac'),null);assert.equal(store.session(alice.raw,'web'),null);
+  await assert.rejects(f.login(alice.device));
+  await assert.rejects(store.beginRegistration({kind:'personal-recover',token:setup.code}),/invalid/);
+  assert.ok((await f.login(recovered.device)).session);
 });

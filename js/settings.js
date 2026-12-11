@@ -39,6 +39,7 @@ async function renderMembers() {
   })));
 }
 async function renderPasskeys() {
+  if(window.dialogueAppVersion && document.querySelector('[data-pilot-passkey]'))return;
   const keys=(await api('/api/account/passkeys')).passkeys;
   $('[data-passkey-count]').textContent=keys.length?`${keys.length} passkey${keys.length===1?'':'s'} registered`:'No passkeys registered';
   if(window.dialogueAppVersion) return; // The installed app opens a session for the local Mac user.
@@ -142,8 +143,9 @@ async function init() {
     passkeys.setAttribute('role','group');
     passkeys.setAttribute('aria-labelledby',passkeyLabel.id);
     $('.settings-identity-fields').append(passkeyLabel,passkeys);
+    const pilot=window.dialogueAppVersion && (await api('/api/design/projects')).workspace;
     if(window.dialogueAppVersion) {
-      const reason='This app opens with your Mac account. Passkey sign-in requires a shared Dialogue account.';
+      const reason=pilot?'Your Dialogue passkey opens '+pilot.name+'.':'This app opens with your Mac account. Passkey sign-in requires a shared Dialogue account.';
       $('[data-add-passkey]').disabled=true;
       const note=make('small',{className:'design-field-note',id:'design-passkey-note',textContent:reason});
       $('[data-add-passkey]').setAttribute('aria-describedby',note.id);
@@ -163,6 +165,16 @@ async function init() {
       make('button',{type:'button',className:'settings-text-button',disabled:true,textContent:'Invite'}));
     invite.lastElementChild.setAttribute('aria-describedby','design-invite-note');
     $('[data-settings-members]').after(invite);
+    if(pilot){
+      const keyLabel=$('[data-passkey-count]');
+      keyLabel.dataset.pilotPasskey='';keyLabel.textContent='Dialogue passkey';
+      $('#members h2').textContent=pilot.name;
+      invite.querySelector('strong').textContent=pilot.role==='owner'?'Invite someone to '+pilot.name:'Workspace members';
+      invite.querySelector('small').textContent='Manage membership and passkeys in workspace settings';
+      const link=make('a',{href:'https://workspace-test.idealogue.studio/settings',target:'_blank',rel:'noreferrer',className:'settings-text-button',textContent:'Workspace settings'});
+      invite.lastElementChild.replaceWith(link);
+      $('[data-settings-members]').hidden=true;
+    }
     $('#account-email').remove();document.querySelector('label[for=account-email]')?.remove();
   }
   bindProfile();providerState={disconnected:true,model:null};$('[data-settings-providers]').replaceChildren(...popular.map(([id,name,icon])=>providerRow({id,name,available:false},icon)));await Promise.all([renderPasskeys(),renderMembers(),refreshConnection()]);

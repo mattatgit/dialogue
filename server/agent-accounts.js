@@ -24,7 +24,8 @@ class AccountAgents extends EventEmitter {
     const localBrowser = process.platform === 'darwin' && this.accounts.config?.mode === 'development'
       && this.accounts.config.local && !process.env.SSH_CONNECTION && !process.env.SSH_TTY
       && process.env.DIALOGUE_CHATGPT_LOGIN_METHOD !== 'device';
-    const agent = new AgentAuth({ dataRoot: root, appRoot: this.appRoot, env, runtime: this.runtime, localBrowser });
+    const settingsDirectory = owner && process.env.DIALOGUE_PILOT_MODEL_DIRECTORY || root;
+    const agent = new AgentAuth({ dataRoot: settingsDirectory, appRoot: this.appRoot, env, runtime: this.runtime, localBrowser });
     agent.on('ready', value => this.emit('ready', { userId: id, ...value }));
     agent.on('model', () => this.emit('model', id));
     this.agents.set(id, agent); return agent;

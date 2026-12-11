@@ -16,7 +16,12 @@ let admission=incoming==='/admit'?fragment:'';
 let invited=(incoming==='/invite'||incoming==='/connect')?fragment:'';
 let recovery=incoming==='/recover'?fragment:'';
 let account=null;
-history.replaceState(null,'',location.pathname);
+let pending=null;
+const draft={workspace:'',name:'',invite:invited};
+let screenEpoch=0;
+history.replaceState(null,'',location.pathname+(appRequest?location.search:''));
+// Opening another invitation in the same tab may navigate only its fragment.
+window.addEventListener('hashchange',()=>{if(location.hash)location.reload();});
 
 function el(tag, text, css) {
   const node=document.createElement(tag);
@@ -37,9 +42,9 @@ function action(text,run,css='secondary') {
     button.disabled=true;notice.textContent='';
     try {await run();}catch(error){
       notice.textContent=error.name==='NotAllowedError'?'The passkey request was cancelled. Try again when you’re ready.':error.message;
-      if(error.status===401 || (error.status===428 && error.message.startsWith('Sign in again'))) notice.append(action('Sign in with a passkey',signIn));
+      if(error.status===428 && error.message.startsWith('Sign in again')) notice.append(action('Use a passkey',()=>reauthenticate(run)));
     }
-    finally{button.disabled=false;}
+    finally{if(button.isConnected)button.disabled=false;}
   });
   return button;
 }
@@ -47,7 +52,7 @@ function picture(name,css,alt='') {
   const img=el('img',null,css);img.src='/assets/'+name+'.svg';img.alt=alt;return img;
 }
 function titled(text) {
-  notice.textContent='';screen.replaceChildren();
+  screenEpoch++;screen.className='';notice.textContent='';screen.replaceChildren();
   const heading=el('h1',text);heading.id='title';screen.append(heading);
 }
 function footer(...buttons) {
@@ -67,70 +72,178 @@ function choice(parent,title,description,icon,run) {
   parent.append(row);
 }
 function rawLink(value,route) {
-  const url=new URL(value);
-  if(url.origin!==location.origin || url.pathname!=='/'+route || !/^#[\w-]{43}$/.test(url.hash)) throw Error('Open a valid Dialogue '+route+' link.');
+  let url;
+  try { url=new URL(value); } catch { throw Error('Paste the full invitation link or the invite code.'); }
+  if(url.username || url.password || url.search || url.origin!==location.origin || url.pathname!=='/'+route || !/^#[\w-]{43}$/.test(url.hash)) throw Error('Open a valid Dialogue '+route+' link.');
   return url.hash.slice(1);
 }
 function welcome() {
-  screen.replaceChildren();notice.textContent='';
-  const group=el('header',null,'welcome'),title=el('h1','Welcome to Dialogue');title.id='title';
-  group.append(picture('DialogueLogo'),title,el('p','How would you like to get started?'));screen.append(group);
-  choice(screen,'Create a workspace','Design alongside your team','Team',()=>enrol('team'));
-  choice(screen,'Use Dialogue solo','Your own personal workspace','Solo',()=>enrol('solo'));
-  choice(screen,'Join a workspace','Accept an invite from your team','Invite',async()=>{
-    titled('Join a workspace');
-    const input=field(screen,'Invitation link');
-    footer(action('Back',welcome),action('Continue',async()=>{invited=rawLink(input.value,'invite');await enrol('invite');},'primary'));
-  });
-  footer(action('Already using Dialogue? Sign in',()=>signIn())).className='welcome-actions';
+  pending=null;
+  screenEpoch++;screen.replaceChildren();notice.textContent='';screen.className='entry';
+  const head=el('header',null,'welcome'),title=el('h1','Welcome to Dialogue');title.id='title';
+  head.append(picture('DialogueLogo'),title,el('p','How would you like to get started?'));screen.append(head);
+  choice(screen,'Create a workspace','Design solo or with your team','Team',()=>details('team'));
+  choice(screen,'Join a workspace','Use an invite you received','Invite',()=>details('invite'));
+  const foot=footer(el('span','Already using Dialogue?'),action('Sign in',()=>loginView()));
+  foot.className='welcome-actions';
+}
+function inviteToken(value) {
+  const text=value.trim();
+  return /^[\w-]{43}$/.test(text)?text:rawLink(text,'invite');
 }
 async function credential(route,input,register) {
   if(!window.PublicKeyCredential)throw Error('Open this page in a browser that supports passkeys.');
   const {options,challengeId}=await api('auth/'+route+'/start',input);
   const publicKey=register?PublicKeyCredential.parseCreationOptionsFromJSON(options):PublicKeyCredential.parseRequestOptionsFromJSON(options);
   const result=await navigator.credentials[register?'create':'get']({publicKey});
-  return api('auth/'+route+'/finish',{challengeId,credential:result.toJSON()});
+  try {
+    return await api('auth/'+route+'/finish',{challengeId,credential:result.toJSON()});
+  } catch(error) {
+    if(route==='login' && error.status===400)throw Error('Choose the original Dialogue passkey in your password manager and try again. If you have lost it, use Recover a passkey in the Workspace menu.');
+    throw error;
+  }
 }
-async function signIn() {
-  account=await credential('login',{},false);
-  await afterSignIn();
+async function reauthenticate(resume) {
+  const current=account;
+  const renewed=await credential('login',{reauthenticate:true},false);
+  if(current && renewed.id!==current.id)throw Error('Choose the passkey for your original account to continue.');
+  account=current?.workspace ? await api('workspace/select',{workspace:current.workspace.id}) : renewed;
+  await resume();
 }
-async function afterSignIn() {
-  if(invited){await enrol('invite');return;}
+function details(kind) {
+  const join=kind==='invite';pending=kind;
+  titled(join?'Join a workspace':'Create a workspace');
+  const epoch=screenEpoch,body=el('div',null,'form');screen.append(body);
+  const workspace=join?null:field(body,'Workspace name',draft.workspace);
+  if(workspace)workspace.placeholder='Give your workspace a name';
+  const name=field(body,'Your name',draft.name||account?.name||'');
+  name.placeholder='What should we call you?';name.maxLength=80;
+  if(workspace)workspace.maxLength=80;
+  const invite=join?field(body,'Your invite code',draft.invite):null;
+  if(invite)invite.placeholder='Paste your invite code here';
+  let validToken='',sequence=0;
+  const next=action(join?'Join workspace':'Continue',async()=>{
+    if(join){
+      await api('invite/preview',{token:validToken});
+      invited=validToken;
+      if(account){await applyIntent();return;}
+    }else{await api('admission/check',{});}
+    passkeyView();
+  },'primary');
+  function update(){
+    draft.name=name.value;
+    if(workspace)draft.workspace=workspace.value;
+    next.disabled=!name.value.trim() || (join?!validToken:!draft.workspace.trim());
+  }
+  async function validateInvite(){
+    const n=++sequence;
+    validToken='';draft.invite=invite.value;update();
+    document.querySelector('#title').textContent='Join a workspace';notice.textContent='';
+    if(!draft.invite.trim())return;
+    try {
+      const raw=inviteToken(draft.invite);
+      const result=await api('invite/preview',{token:raw});
+      if(epoch!==screenEpoch || n!==sequence)return;
+      validToken=raw;document.querySelector('#title').textContent='Join '+result.workspaceName;
+    }catch(error){if(epoch===screenEpoch && n===sequence)notice.textContent=error.message;}
+    if(epoch===screenEpoch && n===sequence)update();
+  }
+  name.oninput=update;if(workspace)workspace.oninput=update;
+  if(invite)invite.oninput=validateInvite;
+  footer(action('Back',welcome),next);update();if(invite)validateInvite();
+}
+async function applyIntent(){
+  try {
+    if(pending==='invite') account=await api('invite/join',{token:invited});
+    if(pending==='team') account=await api('workspace/create',{workspace:draft.workspace});
+  }catch(error){
+    if([400,403,404,410].includes(error.status) && pending)details(pending);
+    throw error;
+  }
+  await completedAccount();
+}
+function passkeyView() {
+  titled('Create a passkey');
+  const body=el('div',null,'passkey-body');screen.append(body);
+  choice(body,'Create a passkey to secure your account','Save it securely in your password manager','Passkey');
+  const saved=action('Use a saved passkey',()=>loginView(true),'secondary saved');
+  footer(saved,action('Back',()=>details(pending)),action('Create a passkey',async()=>{
+    try{account=await credential('register',{kind:pending,token:pending==='invite'?invited:undefined,name:draft.name,workspace:draft.workspace},true);}
+    catch(error){if([404,410].includes(error.status))details(pending);throw error;}
+    await completedAccount();
+  },'primary'));
+}
+function loginView(forIntent=false) {
+  titled('Sign in to Dialogue');
+  const body=el('div',null,'passkey-body');screen.append(body);
+  choice(body,account?.name || 'Your saved passkey','Dialogue passkey • Choose in your password manager','Passkey');
+  footer(action('Cancel',forIntent?passkeyView:welcome),action('Use this passkey',async()=>{
+    account=await credential('login',{},false);
+    if(forIntent)await applyIntent();else await completedAccount();
+  },'primary'));
+}
+async function completedAccount(){
+  invited='';pending=null;
+  if(account.needsRecoveryCode)return recoveryStep();
+  return finishConnection();
+}
+async function recoveryStep() {
+  titled('Save your recovery code');
+  let code;
+  try { ({code}=await api('setup/recovery-code',{})); }
+  catch(error) {
+    footer(action('Try again',error.status===428 ? ()=>reauthenticate(recoveryStep) : recoveryStep,'primary'));
+    notice.textContent=error.message;return;
+  }
+  const body=el('div',null,'recovery-body');
+  body.append(el('p','Keep this with your Dialogue passkey in your password manager. It is a backup in case of passkey issues.'));
+  const row=el('div',null,'linkrow'),value=el('code',code);
+  const copy=action('Copy',async()=>{await navigator.clipboard.writeText(code);copy.textContent='Copied';},'copy-button');
+  row.append(value,copy);body.append(row);screen.append(body);
+  footer(action('I’ve saved my code',async()=>{
+    try { account=await api('setup/confirm',{code}); }
+    catch(error) {
+      if(error.status===409){await recoveryStep();notice.textContent='Save the replacement code shown here to finish setup.';return;}
+      throw error;
+    }
+    if(invited)return details('invite');
+    await finishConnection();
+  },'primary'));
+}
+async function finishConnection() {
+  const active=account.workspace;
+  if(incoming==='/settings')return manage();
+  if(!active)throw Error('This account has no active workspace. Open a current invitation to join one.');
   if(appRequest){
-    titled('Connect this Mac');screen.append(el('p','Continue as '+account.name+' in the Dialogue app on this Mac.'));
-    footer(action('Cancel',()=>{
-      if (appRequest.port!==undefined) returnToMac({state:appRequest.state,error:'cancelled'});
-      else welcome();
-    }),action('Connect',async()=>{
+    titled('Return to Dialogue');
+    screen.append(el('p','Open '+active.name+' in Dialogue on this Mac.'));
+    const connect=async()=>{
       const {code,state}=await api('app/code',appRequest);
-      if (appRequest.port!==undefined) { returnToMac({code,state}); return; }
-      const link=el('a','Return to Dialogue','action');
-      link.href='/connected#'+new URLSearchParams({code,state});
-      screen.replaceChildren(link);notice.textContent='The return link is valid for one minute.';
-    },'primary'));return;
+      if(appRequest.port!==undefined){returnToMac({code,state});return;}
+      const link=el('a','Return to Dialogue','action');link.href='/connected#'+new URLSearchParams({code,state});screen.append(link);
+    };
+    footer(action('Return to Dialogue',connect,'primary'));
+    await connect();
+  }else{
+    titled('Workspace ready');screen.append(el('p',active.name+' is ready to open in Dialogue.'));
+    const open=el('a','Open Dialogue','action primary');open.href='dialogue-workspace-pilot://open';
+    footer(action('Workspace settings',manage),open);
   }
-  await manage();
 }
-async function enrol(kind) {
-  const invite=kind==='invite'?await api('invite/preview',{token:invited}):null;
-  titled(invite?'Join '+invite.workspaceName:kind==='team'?'Create a team workspace':kind==='recover'?'Recover your Dialogue account':'Create a workspace');
+function resumeConnection(){
+  titled('Open '+account.workspace.name);
+  screen.append(el('p','Continue as '+account.name+' on this Mac.'));
+  footer(action('Cancel',()=>{if(appRequest?.port)returnToMac({state:appRequest.state,error:'cancelled'});else welcome();}),
+    action('Open Projects',finishConnection,'primary'));
+}
+function recoverView(){
+  titled('Recover your Dialogue account');
   const body=el('div',null,'form');screen.append(body);
-  if(invite && account){
-    body.append(el('p','Join as '+account.name+'?'));
-    footer(action('Back',welcome),action('Join workspace',async()=>{account=await api('invite/join',{token:invited});invited='';await afterSignIn();},'primary'));return;
-  }
-  const workspace=kind==='team'?field(body,'Workspace name'):null;
-  const name=kind!=='recover'?field(body,'Your name'):null;
-  const permit=!admission && ['solo','team'].includes(kind)?field(body,'Pilot admission link'):null;
-  choice(body,kind==='recover'?'Register a replacement passkey':'Sign in with a passkey','Securely access projects across devices, no password','Passkey');
-  const proceed=async()=>{
-    if(permit)admission=rawLink(permit.value,'admit');
-    account=await credential('register',{kind,token:invite?invited:kind==='recover'?recovery:admission,name:name?.value,workspace:workspace?.value},true);
-    admission='';invited='';recovery='';await afterSignIn();
-  };
-  if(invite)body.append(action('Already using Dialogue? Sign in',signIn));
-  footer(action('Back',welcome),action(invite?'Join workspace':kind==='recover'?'Recover account':'Create workspace',proceed,'primary'));
+  const code=recovery?null:field(body,'Your recovery code','','password');
+  footer(action('Back',welcome),action('Create a replacement passkey',async()=>{
+    account=await credential('register',{kind:recovery?'recover':'personal-recover',token:recovery||code.value},true);
+    recovery='';await completedAccount();
+  },'primary'));
 }
 function linkView(title,url,onCancel) {
   titled(title);
@@ -158,12 +271,18 @@ async function manage() {
   const displayName=field(body,'Display name',account.name);
   body.append(action('Save name',async()=>{await api('profile',{name:displayName.value});await manage();}));
   if(!account.hasTestedSpare){
-    body.append(el('p','Keep a separate hardware passkey somewhere safe. A workspace owner needs a tested recovery key before inviting anyone.'),
+    body.append(el('p','You can add an optional hardware passkey for account recovery.'),
       action('Add recovery passkey',async()=>{await credential('register',{kind:'spare'},true);notice.textContent='Now test the key you just added.';}),
       action('Test recovery passkey',async()=>{await credential('login',{testSpare:true},false);await manage();}));
   }
   for(const space of account.workspaces){
     body.append(el('h2',space.name));
+    if(account.workspaces.length>1) {
+      body.append(action('Open '+space.name,async()=>{
+        account=await api('workspace/select',{workspace:space.id});
+        if(appRequest)await finishConnection();else location.assign('dialogue-workspace-pilot://open');
+      }));
+    }
     const members=await api('workspace/members',{workspace:space.id});
     for(const member of members){
       const row=el('div',null,'member');row.append(el('strong',member.name),el('small',member.role==='owner'?'Owner':'Member'));
@@ -177,7 +296,7 @@ async function manage() {
       }
       body.append(row);
     }
-    if(space.role==='owner' && account.hasTestedSpare){
+    if(space.role==='owner'){
       body.append(action('Invite to workspace',async()=>{
         const grant=await api('workspace/invite',{workspace:space.id});
         linkView('Invite to workspace',location.origin+'/invite#'+grant.token,()=>api('workspace/revoke',{workspace:space.id,id:grant.id}));
@@ -192,7 +311,7 @@ async function manage() {
     const grant=await api('recovery/authorise',{user:target.id});linkView('Passkey recovery',location.origin+'/recover#'+grant.token);
   }));
   body.append(action('Replace a lost sign-in passkey',async()=>{
-    const grant=await api('recovery/authorise',{user:account.id});recovery=grant.token;await enrol('recover');
+    const grant=await api('recovery/authorise',{user:account.id});recovery=grant.token;recoverView();
   }));
   for(const device of await api('devices'))body.append(action('Sign out '+(device.kind==='mac'?'Dialogue for Mac':'browser')+' session from '+new Date(device.authenticated).toLocaleString(),async()=>{
     await api('device/revoke',{device:device.device});await start();
@@ -200,14 +319,15 @@ async function manage() {
   footer(action('Sign out',async()=>{await api('logout',{});account=null;welcome();}));
 }
 async function start() {
-  try {account=await api('account');} catch(error) {if(error.status!==401)throw error;account=null;}
-  if(incoming==='/connected'){
-    titled('Return to Dialogue');screen.append(el('p','Open the return link on the Mac where you started signing in. If it expired, start again in Dialogue.'));return;
-  }
-  if(recovery)return enrol('recover');
-  if(invited)return enrol('invite');
-  if(account)return afterSignIn();
-
+  try {account=await api('account');} catch(error){if(error.status!==401)throw error;account=null;}
+  if(incoming==='/connected'){titled('Return to Dialogue');screen.append(el('p','Reopen sign-in on the Mac where you started.'));return;}
+  if(incoming==='/recover')return recoverView();
+  if(admission){await api('admission/prepare',{token:admission});admission='';return details('team');}
+  if(account?.needsRecoveryCode)return recoveryStep();
+  if(invited)return details('invite');
+  if(incoming==='/settings')return account?manage():loginView();
+  if(account && appRequest && account.workspace)return resumeConnection();
+  if(account && !appRequest)return manage();
   welcome();
 }
-start().catch(error=>{titled('Workspace invitation');notice.textContent=error.message;footer(action('Back to Dialogue',welcome));});
+start().catch(error=>{titled('Dialogue workspace');notice.textContent=error.message;footer(action('Try again',start),action('Back',welcome));});

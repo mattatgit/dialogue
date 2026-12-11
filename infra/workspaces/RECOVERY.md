@@ -30,3 +30,7 @@ python3 infra/workspaces/recover.py restore "$RESTORED_SNAPSHOT" "$FRESH_DIR/wor
 ```
 
 A restored account roster alone cannot establish who still has authority. If independent evidence is incomplete, leave the affected entries out of the review. If the team cannot establish authority for an administrator, keep enrolment closed. An independently held and tested second passkey remains necessary for personal workspace recovery.
+
+## Personal recovery codes in the onboarding pilot
+
+Only the digest of a personal recovery code is stored. A successful personal recovery replaces the account’s passkeys, revokes its previous sessions and outstanding recovery grants, and requires saving a fresh code. The offline restore helper invalidates every restored personal-code digest. A user with an independently reconfirmed passkey signs in and saves a new code. A user without a reconfirmed credential needs the separately reviewed recovery process. Keep codes, passkeys and invitation links out of evidence.

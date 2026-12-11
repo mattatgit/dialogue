@@ -34,3 +34,13 @@ CREATE TABLE IF NOT EXISTS app_codes (
 );
 CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, event TEXT NOT NULL, actor TEXT, subject TEXT, workspace TEXT);
+
+CREATE TABLE IF NOT EXISTS personal_recovery (
+  user TEXT PRIMARY KEY REFERENCES users(id), digest TEXT UNIQUE, confirmed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS profile_workspaces (
+  user TEXT PRIMARY KEY REFERENCES users(id), workspace TEXT NOT NULL REFERENCES workspaces(id)
+);
+CREATE TABLE IF NOT EXISTS session_workspaces (
+  session TEXT PRIMARY KEY REFERENCES sessions(hash) ON DELETE CASCADE, workspace TEXT NOT NULL REFERENCES workspaces(id)
+);

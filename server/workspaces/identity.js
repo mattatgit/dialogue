@@ -37,6 +37,12 @@ class WorkspaceIdentity {
     this.transaction(() => {
       if (!this.db.prepare('PRAGMA table_info(app_codes)').all().some(column => column.name === 'return_port'))
         this.db.exec('ALTER TABLE app_codes ADD COLUMN return_port INTEGER NOT NULL DEFAULT 0');
+      if (!this.db.prepare('PRAGMA table_info(app_codes)').all().some(column => column.name === 'workspace'))
+        this.db.exec('ALTER TABLE app_codes ADD COLUMN workspace TEXT REFERENCES workspaces(id)');
+      // The original pilot stored one local profile per account. Keep its
+      // original workspace bound even if that membership is subsequently removed.
+      this.db.exec(`INSERT OR IGNORE INTO profile_workspaces(user,workspace)
+        SELECT user,workspace FROM members WHERE rowid IN (SELECT min(rowid) FROM members GROUP BY user)`);
     });
   }
 
@@ -76,8 +82,39 @@ class WorkspaceIdentity {
   account(session) {
     const {user} = this.current(session);
     const profile = this.db.prepare('SELECT id,name,avatar_hash,recovery_admin FROM users WHERE id=?').get(user);
-    return {...profile, workspaces:this.db.prepare('SELECT w.id,w.name,m.role FROM workspaces w JOIN members m ON m.workspace=w.id WHERE m.user=? ORDER BY w.name,w.id').all(user),
+    const workspaces=this.db.prepare(`SELECT w.id,w.name,m.role,
+      (SELECT count(*) FROM members team WHERE team.workspace=w.id) AS memberCount
+      FROM workspaces w JOIN members m ON m.workspace=w.id WHERE m.user=? ORDER BY m.rowid`).all(user);
+    const home=this.db.prepare('SELECT workspace FROM profile_workspaces WHERE user=?').get(user)?.workspace;
+    const selected=this.db.prepare('SELECT workspace FROM session_workspaces WHERE session=?').get(session.hash);
+    const active=selected ? workspaces.find(w=>w.id===selected.workspace) : workspaces[0];
+    const setup=this.db.prepare('SELECT confirmed FROM personal_recovery WHERE user=?').get(user);
+    return {...profile, workspaces, workspace:active || null, homeWorkspace:home,
+      needsRecoveryCode:setup?.confirmed===0,
       hasTestedSpare:!!this.db.prepare('SELECT 1 FROM credentials WHERE user=? AND spare=1 AND tested=1').get(user)};
+  }
+  select(session, workspace) {
+    this.member(session,workspace);
+    this.db.prepare('INSERT OR REPLACE INTO session_workspaces VALUES (?,?)').run(session.hash,workspace);
+    return this.account(session);
+  }
+  recoveryCode(session) {
+    this.current(session,true);
+    const raw=randomBytes(16).toString('hex').toUpperCase();
+    const row=this.db.prepare('UPDATE personal_recovery SET digest=? WHERE user=? AND confirmed=0').run(digest(raw),session.user);
+    requireValue(row.changes===1,409,'Recovery setup is already complete.');
+    return {code:raw.match(/.{4}/g).join('-')};
+  }
+  codeDigest(value) {
+    const clean=typeof value==='string' ? value.replace(/[\s-]/g,'').toUpperCase() : '';
+    requireValue(/^[A-F0-9]{32}$/.test(clean),400,'Enter the complete recovery code from your password manager.');
+    return digest(clean);
+  }
+  confirmRecovery(session,code) {
+    this.current(session,true);
+    const result=this.db.prepare('UPDATE personal_recovery SET confirmed=1 WHERE user=? AND digest=?').run(session.user,this.codeDigest(code));
+    requireValue(result.changes===1,409,'This code has changed. Reopen recovery setup and save the current code.');
+    return this.account(session);
   }
   member(session, workspace, owner = false) {
     const {user} = this.current(session);
@@ -87,7 +124,7 @@ class WorkspaceIdentity {
   }
   owner(session, workspace) {
     const member = this.member(session,workspace,true);
-    requireValue(this.account(session).hasTestedSpare,428,'Add and test your separately held recovery passkey first.');
+    requireValue(!this.account(session).needsRecoveryCode,428,'Save your personal recovery code first.');
     return member;
   }
   grant(kind, {workspace=null, subject=null, issuer=null, ttl=DAY}={}) {
@@ -104,6 +141,7 @@ class WorkspaceIdentity {
     return row;
   }
   lookup(raw,kind) {
+    requireValue(typeof raw==='string' && /^[\w-]{43}$/.test(raw),400,kind==='admit'?'Open the Get started link from your pilot organiser in this browser, then continue.':'Enter a valid Dialogue link or code.');
     const id=this.db.prepare('SELECT id FROM grants WHERE digest=?').get(digest(raw))?.id;
     return this.activeGrant(id || '',kind);
   }
@@ -143,18 +181,46 @@ class WorkspaceIdentity {
       this.audit('remove-member',session.user,id,workspace);
     });
   }
+  completedGrant(session,raw,kind) {
+    if(typeof raw!=='string')return null;
+    return this.db.prepare(`SELECT w.id,w.name FROM grants g JOIN workspaces w ON w.id=g.workspace
+      JOIN members m ON m.workspace=w.id AND m.user=g.subject WHERE g.digest=? AND g.kind=?
+      AND g.status='used' AND g.subject=? AND g.expires>?`).get(digest(raw),kind,session.user,this.clock());
+  }
   join(session, raw) {
     return this.transaction(()=>{
       const {user}=this.current(session,true);
-      this.acceptInvite(this.lookup(raw,'invite'),user);
-      return this.account(session);
+      const previous=this.completedGrant(session,raw,'invite');
+      if(previous)return this.select(session,previous.id);
+      const grant=this.lookup(raw,'invite');
+      this.acceptInvite(grant,user);
+      return this.select(session,grant.workspace);
     });
   }
   acceptInvite(grant,user) {
     requireValue(!this.db.prepare('SELECT 1 FROM members WHERE workspace=? AND user=?').get(grant.workspace,user),409,'You already belong to this workspace.');
     this.db.prepare("INSERT INTO members VALUES (?,?,'member')").run(grant.workspace,user);
     this.consume(grant);
+    this.db.prepare('UPDATE grants SET subject=? WHERE id=?').run(user,grant.id);
     this.audit('join',user,user,grant.workspace);
+  }
+  createWorkspace(user,name,grant) {
+    const id=token();
+    this.db.prepare('INSERT INTO workspaces VALUES (?,?)').run(id,label(name,'workspace name'));
+    this.db.prepare("INSERT INTO members VALUES (?,?,'owner')").run(id,user);
+    this.consume(grant);
+    this.db.prepare('UPDATE grants SET subject=?,workspace=? WHERE id=?').run(user,id,grant.id);
+    this.audit('create',user,user,id);
+    return id;
+  }
+  createForAccount(session,name,permit) {
+    return this.transaction(()=>{
+      const {user}=this.current(session,true);
+      const previous=this.completedGrant(session,permit,'admit');
+      if(previous && previous.name===label(name,'workspace name')) return this.select(session,previous.id);
+      const workspace=this.createWorkspace(user,name,this.lookup(permit,'admit'));
+      return this.select(session,workspace);
+    });
   }
   consume(grant) {
     requireValue(this.db.prepare("UPDATE grants SET status='used' WHERE id=? AND status='active' AND expires>?").run(grant.id,this.clock()).changes===1,410,'This link is no longer active.');
@@ -177,6 +243,10 @@ class WorkspaceIdentity {
       const current=this.current(session,true);
       user=current.user; sessionHash=current.hash;
       name=this.account(current).name;
+    } else if (kind==='personal-recover') {
+      const row=this.db.prepare('SELECT p.user,p.digest,u.name FROM personal_recovery p JOIN users u ON p.user=u.id WHERE p.digest=? AND confirmed=1').get(this.codeDigest(input.token));
+      requireValue(row,410,'This recovery code is invalid or has been replaced.');
+      user=row.user; name=row.name; grantId=row.digest;
     } else {
       requireValue(['team','solo','invite','recover'].includes(kind),400,'Choose a valid enrolment.');
       const grant=this.lookup(input.token,kind==='recover'?'recover':kind==='invite'?'invite':'admit');
@@ -199,6 +269,9 @@ class WorkspaceIdentity {
       if(ctx.kind==='spare'){
         requireValue(this.current(session,true).hash===ctx.sessionHash,403,'The account changed during enrolment.');
         requireValue(info.credentialDeviceType==='singleDevice' && !info.credentialBackedUp,400,'Use an independently held hardware passkey for recovery.');
+      } else if(ctx.kind==='personal-recover') {
+        requireValue(this.db.prepare('SELECT 1 FROM personal_recovery WHERE user=? AND digest=? AND confirmed=1').get(ctx.user,ctx.grantId),410,'This recovery code is no longer valid.');
+        this.resetCredentials(ctx.user,ctx.user);
       } else {
         grant=this.activeGrant(ctx.grantId,ctx.kind==='recover'?'recover':ctx.kind==='invite'?'invite':'admit');
         if(ctx.kind==='recover') this.completeRecovery(grant,ctx.user);
@@ -206,31 +279,38 @@ class WorkspaceIdentity {
       }
       requireValue(!this.db.prepare('SELECT 1 FROM credentials WHERE id=?').get(key.id),409,'This passkey is already in use.');
       this.db.prepare('INSERT INTO credentials VALUES (?,?,?,?,?,?,0)').run(key.id,ctx.user,Buffer.from(key.publicKey),key.counter,JSON.stringify(key.transports||[]),Number(ctx.kind==='spare'));
-      if(ctx.kind==='invite') this.acceptInvite(grant,ctx.user);
-      if(ctx.kind==='team'||ctx.kind==='solo'){
-        const workspace=token();
-        this.db.prepare('INSERT INTO workspaces VALUES (?,?)').run(workspace,ctx.workspaceName);
-        this.db.prepare("INSERT INTO members VALUES (?,?,'owner')").run(workspace,ctx.user);
-        this.consume(grant);
-        this.audit('create',ctx.user,ctx.user,workspace);
-      }
       if(ctx.kind==='spare') return {registered:true};
-      return {session:this.newSession(ctx.user,key.id)};
+      let workspace;
+      if(ctx.kind==='invite'){
+        this.acceptInvite(grant,ctx.user);
+        workspace=grant.workspace;
+      } else if(ctx.kind==='team' || ctx.kind==='solo') {
+        workspace=this.createWorkspace(ctx.user,ctx.workspaceName,grant);
+      }
+      if(workspace){
+        this.db.prepare('INSERT OR IGNORE INTO profile_workspaces VALUES (?,?)').run(ctx.user,workspace);
+        this.db.prepare('INSERT INTO personal_recovery(user) VALUES (?)').run(ctx.user);
+      }
+      const raw=this.newSession(ctx.user,key.id);
+      if(workspace)this.select(this.session(raw,'web'),workspace);
+      return {session:raw};
     });
   }
-  async beginSignIn(session, testSpare=false) {
+  async beginSignIn(session, testSpare=false, reauthenticate=false) {
     const options=await passkeys.authentication(this.config);
+    if(reauthenticate)this.current(session);
     if(testSpare){
       this.current(session,true);
       options.allowCredentials=this.db.prepare('SELECT id FROM credentials WHERE user=? AND spare=1').all(session.user).map(({id})=>({id,type:'public-key'}));
       requireValue(options.allowCredentials.length,409,'Register your recovery passkey first.');
     }
-    return this.challenge('login',options,{sessionHash:testSpare?session.hash:null});
+    return this.challenge('login',options,{sessionHash:testSpare?session.hash:null,expectedUser:reauthenticate?session.user:null});
   }
   async signIn(input, session) {
     const ctx=this.take(input.challengeId,'login');
     const key=this.db.prepare('SELECT * FROM credentials WHERE id=?').get(String(input.credential?.id||''));
     requireValue(key,400,'This passkey could not sign in.');
+    if(ctx.expectedUser)requireValue(key.user===ctx.expectedUser,403,'Choose the passkey for your original account to continue.');
     const handle=input.credential.response?.userHandle;
     requireValue(!handle || Buffer.from(handle,'base64url').toString()===key.user,400,'This passkey could not sign in.');
     const info=await passkeys.verifyAuthentication(this.config,ctx.challenge,input.credential,key);
@@ -273,18 +353,24 @@ class WorkspaceIdentity {
       requireValue(this.db.prepare('SELECT 1 FROM users WHERE id=? AND recovery_admin=?').get(user,grant.issuer),403,'Recovery authority changed.');
     }
     this.consume(grant);
+    this.resetCredentials(user,grant.issuer);
+  }
+  resetCredentials(user,issuer) {
+    this.db.prepare('INSERT INTO personal_recovery(user) VALUES (?) ON CONFLICT(user) DO UPDATE SET digest=NULL,confirmed=0').run(user);
     // A new session starts with the replacement key. Re-register and test a spare after recovery.
     this.db.prepare('DELETE FROM credentials WHERE user=?').run(user);
-    this.db.prepare("UPDATE grants SET status='revoked' WHERE issuer=? AND status='active'").run(user);
+    this.db.prepare("UPDATE grants SET status='revoked' WHERE (issuer=? OR (kind='recover' AND subject=?)) AND status='active'").run(user,user);
     this.db.prepare('DELETE FROM sessions WHERE user=?').run(user);
     this.db.prepare('UPDATE users SET generation=generation+1 WHERE id=?').run(user);
-    this.audit('recover',grant.issuer,user);
+    this.audit('recover',issuer,user);
   }
   issueCode(session,{challenge,state,port}) {
     this.current(session,true);
     requireValue(session.kind==='web' && typeof challenge==='string' && typeof state==='string' && /^[\w-]{43}$/.test(challenge) && /^[\w-]{43}$/.test(state),400,'Invalid app sign-in.');
+    const account=this.account(session);
+    requireValue(!account.needsRecoveryCode && account.workspace,409,'Complete workspace and recovery setup first.');
     const raw=token();
-    this.db.prepare('INSERT INTO app_codes (digest,session,proof,state,expires,return_port) VALUES (?,?,?,?,?,?)').run(digest(raw),session.hash,challenge,state,this.clock()+minutes(1),returnPort(port));
+    this.db.prepare('INSERT INTO app_codes (digest,session,proof,state,expires,return_port,workspace) VALUES (?,?,?,?,?,?,?)').run(digest(raw),session.hash,challenge,state,this.clock()+minutes(1),returnPort(port),account.workspace.id);
     return {code:raw,state};
   }
   exchange({code,state,verifier,port}) {
@@ -295,7 +381,11 @@ class WorkspaceIdentity {
       const row=this.db.prepare('SELECT a.*,s.user,s.authenticated,s.credential FROM app_codes a JOIN sessions s ON s.hash=a.session WHERE a.digest=? AND s.expires>? AND a.expires>?').get(digest(code),this.clock(),this.clock());
       requireValue(row && row.return_port===expectedPort && row.proof===proof(verifier) && row.state===state,403,'The app sign-in has expired or belongs to another device.');
       this.db.prepare('DELETE FROM app_codes WHERE digest=?').run(row.digest);
-      return this.newSession(row.user,row.credential,'mac',row.authenticated);
+      const workspace=row.workspace || this.account({hash:row.session}).workspace?.id;
+      this.member({hash:row.session},workspace || '');
+      const raw=this.newSession(row.user,row.credential,'mac',row.authenticated);
+      this.select(this.session(raw,'mac'),workspace);
+      return raw;
     });
   }
   revokeDevice(session,device) {

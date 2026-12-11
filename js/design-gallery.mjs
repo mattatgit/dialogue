@@ -27,9 +27,11 @@ modal.querySelector('form').onsubmit = async (e) => {
   }
 };
 async function load() {
-  const { projects } = await api('/api/design/projects');
+  const { projects, workspace } = await api('/api/design/projects');
   const tiles = $('#tiles');
   tiles.replaceChildren();
+  if (workspace) $('.design-empty p').textContent=workspace.shared
+    ? 'Click Create to start a new '+workspace.name+' workspace project' : 'Click Create to start a new project';
   $('.design-empty').hidden = projects.length !== 0;
   for (const p of [...projects].sort((a, b) => b.editedAt.localeCompare(a.editedAt))) {
     const cover = node('div', { className: 'design-cover' });

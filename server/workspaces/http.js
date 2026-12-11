@@ -8,7 +8,7 @@ const { avatarPNG } = require('../avatar');
 const { WorkspaceIdentity, requireValue } = require('./identity');
 const root = path.resolve(__dirname,'../..');
 const files = new Map();
-for (const name of ['/', '/invite', '/recover', '/admit', '/connect', '/connected']) files.set(name,['workspaces/index.html','text/html; charset=utf-8']);
+for (const name of ['/', '/invite', '/recover', '/admit', '/connect', '/connected', '/settings']) files.set(name,['workspaces/index.html','text/html; charset=utf-8']);
 for (const name of ['index.js','style.css']) files.set('/'+name,['workspaces/'+name,name.endsWith('js')?'text/javascript':'text/css']);
 for (const name of ['Line','Line323553','DialogueLogo','Passkey','Team','Solo','Invite','TriggerArrow']) files.set('/assets/'+name+'.svg',['workspaces/assets/'+name+'.svg','image/svg+xml']);
 files.set('/assets/InterTight.woff2',['assets/fonts/InterTight-Latin.woff2','font/woff2']);
@@ -34,6 +34,8 @@ function createWorkspaceServer({directory,origin,applicationId,behindProxy=false
   function sessionCookie(raw) {
     return cookie+'='+raw+'; Path=/; HttpOnly; SameSite=Lax; Max-Age='+(raw?2592000:0)+(secure?'; Secure':'');
   }
+  const admissionCookie=secure?'__Host-DialoguePilotAdmission':'DialoguePilotAdmissionLocal';
+  const admissionHeader=(raw,maxAge)=>admissionCookie+'='+raw+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+maxAge+(secure?'; Secure':'');
   const server=http.createServer(async(req,res)=>{
     const json=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
     try {
@@ -73,8 +75,20 @@ function createWorkspaceServer({directory,origin,applicationId,behindProxy=false
       const address=behindProxy && isIP(req.headers['x-real-ip']||'') ? req.headers['x-real-ip'] : req.socket.remoteAddress;
       accounts.limit(address || 'local');
       const body=await readBody(req);
+      if(route==='/api/admission/prepare'){
+        const grant=accounts.lookup(body.token,'admit');
+        res.setHeader('Set-Cookie',admissionHeader(body.token,Math.max(1,Math.floor((grant.expires-accounts.clock())/1000))));
+        return json({});
+      }
+      const permit=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith(admissionCookie+'='))?.slice(admissionCookie.length+1);
+      if(route==='/api/admission/check'){accounts.lookup(permit,'admit');return json({});}
+      if(route==='/api/auth/register/start' && ['team','solo'].includes(body.kind) && !body.token) body.token=permit;
+      if(route==='/api/workspace/create')return json(accounts.createForAccount(session,body.workspace,permit));
+      if(route==='/api/workspace/select')return json(accounts.select(accounts.current(session),body.workspace));
+      if(route==='/api/setup/recovery-code')return json(accounts.recoveryCode(session));
+      if(route==='/api/setup/confirm')return json(accounts.confirmRecovery(session,body.code));
       if(route==='/api/auth/register/start') return json(await accounts.beginRegistration(body,session));
-      if(route==='/api/auth/login/start') return json(await accounts.beginSignIn(session,body.testSpare===true));
+      if(route==='/api/auth/login/start') return json(await accounts.beginSignIn(session,body.testSpare===true,body.reauthenticate===true));
       if(route==='/api/auth/register/finish'||route==='/api/auth/login/finish'){
         const result=route.includes('/register/')?await accounts.finishRegistration(body,session):await accounts.signIn(body,session);
         if(result.session) {

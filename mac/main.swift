@@ -19,8 +19,8 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var systemTitlebar = false
     private let buttonKinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     private var backend: Process?
-    private let input = Pipe()
-    private let handshake = Pipe()
+    private var input = Pipe()
+    private var handshake = Pipe()
     private var handshakeData = Data()
     private var origin: URL?
     private var stopping = false
@@ -33,16 +33,25 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     #if DIALOGUE_WORKSPACE_PILOT
     private var workspaceLogin: WorkspaceSignIn?
     private var workspaceAccount: WorkspaceAccount?
+    private var connectFromBrowser = false
     private var pendingInvitation: String?
     private var signingIn = false
     private let workspaceStatus = NSTextField(wrappingLabelWithString: "Connecting to your workspace…")
     #endif
+    #if DIALOGUE_WORKSPACE_PILOT
+    private var pilotBase: URL {
+        return FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("Dialogue Workspace Pilot",isDirectory:true)
+    }
+    #endif
     private var support: URL {
         #if DIALOGUE_WORKSPACE_PILOT
-        let base = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
-            .appendingPathComponent("Dialogue Workspace Pilot",isDirectory:true)
-        if let account = workspaceAccount { return base.appendingPathComponent(account.id,isDirectory:true) }
-        return base
+        if let account = workspaceAccount {
+            let original=pilotBase.appendingPathComponent(account.id,isDirectory:true)
+            if account.workspace.id == account.homeWorkspace { return original }
+            return original.appendingPathComponent("workspaces",isDirectory:true).appendingPathComponent(account.workspace.id,isDirectory:true)
+        }
+        return pilotBase
         #else
         #if DIALOGUE_ACCEPTANCE
         if let dir = bundle.object(forInfoDictionaryKey:"DialogueAcceptanceRoot") as? String { return URL(fileURLWithPath:dir,isDirectory:true) }
@@ -134,25 +143,43 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     #if DIALOGUE_WORKSPACE_PILOT
+    func application(_ application:NSApplication, open urls:[URL]) {
+        // A browser can wake the pilot. No credential or callback is accepted on this scheme.
+        guard urls.contains(where:{ $0.absoluteString == "dialogue-workspace-pilot://open" }) else { return }
+        connectFromBrowser=true
+        openPilotWorkspace()
+    }
     @objc private func openPilotWorkspace() {
         guard let login=workspaceLogin, !signingIn else {return}
         signingIn=true
         workspaceStatus.stringValue = "Finish signing in in your browser. You can cancel from the Workspace menu."
         Task {
             defer {signingIn=false}
+            let invitation=pendingInvitation
+            pendingInvitation=nil
             do {
-                let invitation=pendingInvitation
-                pendingInvitation=nil
                 let account: WorkspaceAccount
-                if invitation == nil, let existing=try await login.existing() { account=existing }
+                let fromBrowser=connectFromBrowser
+                connectFromBrowser=false
+                if invitation == nil, !fromBrowser, let existing=try await login.existing() { account=existing }
                 else {account=try await login.signIn(invitation:invitation,expectedUser:workspaceAccount?.id)}
+                if let old=workspaceAccount, old.workspace.id != account.workspace.id {
+                    view.isHidden=true
+                    let closed=await withCheckedContinuation { continuation in
+                        stopBackend { ok in continuation.resume(returning:ok) }
+                    }
+                    guard closed else { showFailure("Reopen Dialogue to finish switching workspaces.");return }
+                    origin=nil;backend=nil;stopping=false;handshakeData.removeAll()
+                    input=Pipe();handshake=Pipe();workspaceAccount=nil;view.isHidden=false
+                }
                 if workspaceAccount == nil {
                     workspaceStatus.removeFromSuperview()
                     workspaceAccount=account
                     startLocalApplication()
                 }
-                if pendingInvitation != nil {DispatchQueue.main.async { self.openPilotWorkspace() }}
+                if pendingInvitation != nil || connectFromBrowser {DispatchQueue.main.async { self.openPilotWorkspace() }}
             } catch {
+                if pendingInvitation == nil { pendingInvitation=invitation }
                 workspaceStatus.stringValue = "Choose Workspace → Connect this Mac to sign in."
                 if workspaceAccount == nil {
                     workspaceStatus.stringValue = error.localizedDescription + "\nChoose Workspace → Connect this Mac to try again."
@@ -161,7 +188,8 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
     @objc private func cancelPilotSignIn() { workspaceLogin?.cancel() }
-    @objc private func managePilotWorkspace() { NSWorkspace.shared.open(WorkspaceSignIn.origin) }
+    @objc private func managePilotWorkspace() { NSWorkspace.shared.open(WorkspaceSignIn.origin.appendingPathComponent("settings")) }
+    @objc private func recoverPilotWorkspace() { NSWorkspace.shared.open(WorkspaceSignIn.origin.appendingPathComponent("recover")) }
     @objc private func signOutPilotWorkspace() {
         guard let login=workspaceLogin else {return}
         Task {
@@ -246,7 +274,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         #if DIALOGUE_WORKSPACE_PILOT
         let workspaceItem=NSMenuItem();bar.addItem(workspaceItem)
         let workspaceMenu=NSMenu(title:"Workspace");workspaceItem.submenu=workspaceMenu
-        for (label,selector) in [("Connect this Mac",#selector(openPilotWorkspace)),("Cancel sign-in",#selector(cancelPilotSignIn)),("Manage workspace",#selector(managePilotWorkspace)),("Sign out and quit",#selector(signOutPilotWorkspace))] {
+        for (label,selector) in [("Connect this Mac",#selector(openPilotWorkspace)),("Cancel sign-in",#selector(cancelPilotSignIn)),("Workspace settings",#selector(managePilotWorkspace)),("Recover a passkey",#selector(recoverPilotWorkspace)),("Sign out and quit",#selector(signOutPilotWorkspace))] {
             workspaceMenu.addItem(withTitle:label,action:selector,keyEquivalent:"").target=self
         }
         #endif
@@ -269,7 +297,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         child.arguments = [app.appendingPathComponent("mac/backend.cjs").path,support.path,version,NSFullUserName()]
         #if DIALOGUE_WORKSPACE_PILOT
         guard let account=workspaceAccount else {throw NSError(domain:"DialogueWorkspace",code:1)}
-        child.arguments = [app.appendingPathComponent("mac/backend.cjs").path,support.path,version,account.name]
+        child.arguments = [app.appendingPathComponent("mac/backend.cjs").path,support.path,version,account.name,account.workspace.name,String(account.workspace.memberCount),account.workspace.role,pilotBase.appendingPathComponent(account.id,isDirectory:true).path]
         #endif
         child.environment = ["PATH":"/usr/bin:/bin","HOME":support.appendingPathComponent("home").path,
                              "LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
