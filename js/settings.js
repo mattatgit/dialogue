@@ -6,6 +6,7 @@ const initials = name => name.trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('
 const popular=[['openai-codex','ChatGPT','chatgpt'],['anthropic','Claude','claude'],['openrouter','OpenRouter','openrouter'],['github-copilot','Copilot','copilot'],['google-gemini-cli','Gemini','gemini']];
 const photo = (container,user) => {container.replaceChildren();if(user.avatarUrl){const image=node('img');image.src=user.avatarUrl;image.alt='';container.append(image);}else container.textContent=initials(user.name);};
 const textButton = (text,task) => {const b=node('button',text,'settings-text-button');b.type='button';b.addEventListener('click',()=>act(b,task));return b;};
+let refreshWorkspace;
 let api,session,members=[],providerState,providers=[],models=[],refreshSequence=0;
 const tell = (message,error=true) => {const n=$('[data-account-status]');n.textContent=message;n.style.color=error?'#a33c12':'#6b6b6b';};
 async function act(button,work) {if(button.disabled)return;button.disabled=true;tell('');try{await work();}catch(e){tell(e.name==='NotAllowedError'?'The passkey request was cancelled or timed out. Please try again.':e.message);}finally{button.disabled=false;}}
@@ -15,6 +16,7 @@ function renderAvatar() {
   $('[data-avatar-remove]').hidden=!session.user.avatarUrl;
 }
 async function renderMembers() {
+  if(refreshWorkspace)return refreshWorkspace();
   members=(await api('/api/account/members')).members.sort((a,b)=>Number(b.role==='owner')-Number(a.role==='owner'));
   $('[data-settings-members]').replaceChildren(...members.map(user=>{
     const row=node('div','','settings-row-card settings-member'),avatar=node('span','','settings-member-avatar'),copy=node('span','','settings-member-copy');photo(avatar,user);
@@ -168,12 +170,8 @@ async function init() {
     if(pilot){
       const keyLabel=$('[data-passkey-count]');
       keyLabel.dataset.pilotPasskey='';keyLabel.textContent='Dialogue passkey';
-      $('#members h2').textContent=pilot.name;
-      invite.querySelector('strong').textContent=pilot.role==='owner'?'Invite someone to '+pilot.name:'Workspace members';
-      invite.querySelector('small').textContent='Manage membership and passkeys in workspace settings';
-      const link=make('a',{href:'https://workspace-test.idealogue.studio/settings',target:'_blank',rel:'noreferrer',className:'settings-text-button',textContent:'Workspace settings'});
-      invite.lastElementChild.replaceWith(link);
-      $('[data-settings-members]').hidden=true;
+      const {workspaceSettings}=await import('./workspace-settings.mjs');
+      refreshWorkspace=workspaceSettings(pilot,invite);
     }
     $('#account-email').remove();document.querySelector('label[for=account-email]')?.remove();
   }

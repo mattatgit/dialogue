@@ -12,6 +12,7 @@ struct PilotWorkspace: Decodable {
 }
 struct WorkspaceAccount: Decodable {
     let workspace: PilotWorkspace
+    let workspaces: [PilotWorkspace]
     let homeWorkspace: String
     let needsRecoveryCode: Bool
     let id: String
@@ -36,6 +37,7 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
     private let window: NSWindow
     private var authentication: ASWebAuthenticationSession?
     private let store = WorkspaceSessionStore(service: "studio.idealogue.Dialogue.WorkspacePilot.session", account: WorkspaceSignIn.host)
+    private var issuedInvitation: (workspace:String, id:String, link:String)?
     private let network = URLSession(configuration:.ephemeral,delegate:WorkspaceNetwork(),delegateQueue:nil)
     #if DIALOGUE_WORKSPACE_LOOPBACK
     private let loopback = WorkspaceLoopback()
@@ -54,6 +56,7 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         req.timeoutInterval = 15
         if let body {req.httpMethod="POST"; req.setValue("application/json",forHTTPHeaderField:"Content-Type");req.httpBody=try JSONSerialization.data(withJSONObject:body)}
         if let token {req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")}
+        if path=="api/invite/preview" {req.setValue(Self.origin.absoluteString,forHTTPHeaderField:"Origin")}
         let (data,response) = try await network.data(for:req)
         guard let http = response as? HTTPURLResponse else {throw WorkspaceIssue.message("Could not reach the pilot workspace.")}
         return (data,http.statusCode)
@@ -97,13 +100,85 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         bytes.base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
     }
 
-    func signIn(invitation: String? = nil, expectedUser: String? = nil) async throws -> WorkspaceAccount {
+    private func workspaceJSON(_ route: String, body: [String:Any]?, token: String?) async throws -> Any {
+        let (data,status)=try await request("api/"+route,body:body,token:token)
+        let value=try JSONSerialization.jsonObject(with:data)
+        guard status==200 else {
+            if status==401 {throw WorkspaceIssue.message("This device session has ended. Sign in again to manage the workspace.")}
+            let message=(value as? [String:Any])?["error"] as? String
+            throw WorkspaceIssue.message(message ?? "The workspace service could not complete this action.")
+        }
+        return value
+    }
+
+    func previewInvitation(_ token:String) async throws -> Any {
+        try await workspaceJSON("invite/preview",body:["token":token],token:nil)
+    }
+
+    func selectWorkspace(_ id:String, account:WorkspaceAccount) async throws -> WorkspaceAccount {
+        guard account.workspaces.contains(where:{$0.id==id}), let token=try store.saved() else {throw WorkspaceIssue.message("Select a workspace you belong to.")}
+        _ = try await workspaceJSON("workspace/select",body:["workspace":id],token:token)
+        guard let selected=try await profile(token), selected.id==account.id, selected.workspace.id==id else {
+            throw WorkspaceIssue.message("Reopen Dialogue to confirm workspace access.")
+        }
+        issuedInvitation=nil
+        return selected
+    }
+
+    // No browser-provided service URL, workspace or session credential is accepted.
+    func settingsAction(_ action:String, id:String?, account:WorkspaceAccount) async throws -> Any {
+        guard let token=try store.saved() else {throw WorkspaceIssue.message("Sign in again to manage the workspace.")}
+        let space=account.workspace.id, body=["workspace":space]
+        switch action {
+        case "workspaces":
+            return account.workspaces.map { ["id":$0.id,"name":$0.name,"selected":$0.id==space] as [String:Any] }
+        case "devices":
+            return try await workspaceJSON("devices",body:nil,token:token)
+        case "signOutDevice":
+            guard let id,id.range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil else {throw WorkspaceIssue.message("Select a device.")}
+            return try await workspaceJSON("device/revoke",body:["device":id],token:token)
+        case "members":
+            return try await workspaceJSON("workspace/members",body:body,token:token)
+        case "invitations":
+            return try await workspaceJSON("workspace/invitations",body:body,token:token)
+        case "invite":
+            let data=try await workspaceJSON("workspace/invite",body:body,token:token)
+            guard let grant=data as? [String:Any], let id=grant["id"] as? String, let raw=grant["token"] as? String,
+                  raw.range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil else {
+                throw WorkspaceIssue.message("Reload the invitation list to check whether the invitation was created.")
+            }
+            let link=Self.origin.appendingPathComponent("invite").absoluteString+"#"+raw
+            issuedInvitation=(space,id,link)
+            return ["id":id,"link":link]
+        case "copyInvite":
+            guard let invite=issuedInvitation, invite.workspace==space, invite.id==id else {
+                throw WorkspaceIssue.message("Reopen the invitation to copy its link.")
+            }
+            let board=NSPasteboard.general
+            board.clearContents()
+            guard board.setString(invite.link,forType:.string) else {throw WorkspaceIssue.message("Copy the link from the invitation field.")}
+            return true
+        case "revoke", "remove":
+            guard let id, id.range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil else {throw WorkspaceIssue.message("Select a current workspace item.")}
+            let result=try await workspaceJSON(action=="revoke" ? "workspace/revoke":"workspace/remove",
+                body:["workspace":space, action=="revoke" ? "id":"user":id],token:token)
+            if issuedInvitation?.id==id {issuedInvitation=nil}
+            return result
+        default: throw WorkspaceIssue.message("Unknown workspace action.")
+        }
+    }
+
+    func signIn(invitation: String? = nil, expectedUser: String? = nil, expectedWorkspace: String? = nil, flow: [URLQueryItem]? = nil) async throws -> WorkspaceAccount {
         guard authentication == nil else {throw WorkspaceIssue.message("Finish the open sign-in window first.")}
         let state=try Self.secret(), verifier=try Self.secret()
         let proof=Self.base64url(Data(SHA256.hash(data:Data(verifier.utf8))))
         var start=URLComponents(url:Self.origin.appendingPathComponent("connect"),resolvingAgainstBaseURL:false)!
         start.queryItems=[URLQueryItem(name:"challenge",value:proof),URLQueryItem(name:"state",value:state)]
-        start.fragment=invitation
+        if let flow {
+            var fragment=URLComponents()
+            fragment.queryItems=flow
+            start.percentEncodedFragment=fragment.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
+        } else { start.fragment=invitation }
         var exchange: [String:Any] = ["state":state,"verifier":verifier]
         #if DIALOGUE_WORKSPACE_LOOPBACK
         let reply = try await loopback.wait(state: state) { port in
@@ -138,7 +213,7 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         guard status==200 else {throw WorkspaceIssue.message("Sign-in expired. Try again.")}
         let raw=try JSONDecoder().decode(Exchange.self,from:data).token
         guard let account=try await profile(raw) else {throw WorkspaceIssue.message("The device session was revoked.")}
-        if let expectedUser, account.id != expectedUser {
+        if (expectedUser != nil && account.id != expectedUser) || (expectedWorkspace != nil && account.workspace.id != expectedWorkspace) {
             _ = try await request("api/logout",body:[:],token:raw)
             throw WorkspaceIssue.message("Sign out of the current workspace before switching accounts.")
         }

@@ -621,3 +621,18 @@ html[data-local-design] .review-composer:is([data-state="focused"], [data-state=
 .design-settings .design-invite-row .settings-member-avatar { display: grid; place-items: center; background: white; }
 .design-settings .design-invite-row .settings-member-avatar img { width: auto; height: auto; border-radius: 0; }
 .design-settings .design-invite-row button:disabled, .design-settings .settings-passkey-row button:disabled { background: transparent; color: #777f78; opacity: 1; cursor: default; }
+
+.pilot-invitations:not(:empty) { margin-top:12px; }
+.pilot-invite-dialog { width:min(408px,calc(100vw - 32px)); padding:16px 24px; box-sizing:border-box; }
+.pilot-invite-dialog h1 { font-size:16px; line-height:36px; padding:0 0 12px; margin:0 0 24px; border-image:url('/assets/design-v2/Line323553.svg') 1; }
+.pilot-invite-link { display:flex; align-items:center; gap:16px; height:64px; padding:0 16px; background:#f8f8f8; border-radius:12px; }
+.pilot-invite-link input { flex:1; min-width:0; padding:0; text-overflow:ellipsis; font-size:14px; }
+.pilot-invite-link button { min-width:64px; height:32px; text-align:center; background:#ebebeb; }
+.pilot-invite-dialog footer { margin-top:24px; border-image:url('/assets/design-v2/Line.svg') 1; }
+.pilot-invite-dialog footer button { min-width:69px; height:32px; text-align:center; }
+.pilot-invite-dialog footer .design-primary { min-width:74px; }
+.pilot-invite-dialog [role=status]:empty { display:none; }
+
+.pilot-devices { margin-top:16px; }
+.pilot-devices summary { cursor:pointer; font-weight:600; }
+.pilot-devices[open] summary { margin-bottom:12px; }

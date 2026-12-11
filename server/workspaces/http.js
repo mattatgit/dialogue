@@ -58,7 +58,7 @@ function createWorkspaceServer({directory,origin,applicationId,behindProxy=false
       const session=bearer?accounts.session(bearer[1],'mac'):accounts.session(webCookie?.slice(cookie.length+1),'web');
       if(req.method==='GET' && route==='/api/account') return json(accounts.account(session));
       if(req.method==='GET' && route==='/api/devices') {
-        accounts.current(session);return json(accounts.db.prepare('SELECT device,kind,authenticated,expires FROM sessions WHERE user=? AND expires>?').all(session.user,accounts.clock()));
+        accounts.current(session);return json(accounts.db.prepare('SELECT device,kind,authenticated,expires,(device=?) AS current FROM sessions WHERE user=? AND expires>? ORDER BY authenticated DESC').all(session.device,session.user,accounts.clock()));
       }
       if(req.method==='GET' && route.startsWith('/api/avatar/')){
         accounts.current(session);

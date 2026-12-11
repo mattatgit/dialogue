@@ -31,6 +31,12 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private let bundle = Bundle.main
     private var version: String { bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as! String }
     #if DIALOGUE_WORKSPACE_PILOT
+    private let workspaceWorld = WKContentWorld.world(name:"DialogueWorkspaceSettings")
+    private var entryURL:URL { bundle.resourceURL!.appendingPathComponent("WorkspaceEntry/workspace-entry.html").resolvingSymlinksInPath().standardizedFileURL }
+    private func isEntry(_ url:URL?)->Bool {
+        guard let url, url.isFileURL, (url.host ?? "").isEmpty, url.query==nil else {return false}
+        return url.standardizedFileURL.resolvingSymlinksInPath().path==entryURL.path
+    }
     private var workspaceLogin: WorkspaceSignIn?
     private var workspaceAccount: WorkspaceAccount?
     private var connectFromBrowser = false
@@ -68,6 +74,9 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         #if DIALOGUE_ACCEPTANCE
         observeAcceptancePreview(config)
+        #endif
+        #if DIALOGUE_WORKSPACE_PILOT
+        config.userContentController.addScriptMessageHandler(self,contentWorld:workspaceWorld,name:"workspacePilot")
         #endif
         view = WKWebView(frame:.zero,configuration:config)
         view.navigationDelegate = self
@@ -124,6 +133,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSLayoutConstraint.activate([workspaceStatus.centerXAnchor.constraint(equalTo:content.centerXAnchor),
                                      workspaceStatus.centerYAnchor.constraint(equalTo:content.centerYAnchor),
                                      workspaceStatus.widthAnchor.constraint(lessThanOrEqualToConstant:440)])
+        installWorkspaceRelay(for:entryURL)
         workspaceLogin = WorkspaceSignIn(window)
         openPilotWorkspace()
         #else
@@ -149,6 +159,17 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         connectFromBrowser=true
         openPilotWorkspace()
     }
+    private func installWorkspaceRelay(for document:URL) {
+        guard let relay=try? String(contentsOf:entryURL.deletingLastPathComponent().appendingPathComponent("workspace-relay.js"),encoding:.utf8) else {return}
+        let condition = document.isFileURL ? "location.protocol==='file:' && decodeURIComponent(location.pathname)==="+jsString(document.path)
+            : "location.href.split(/[?#]/)[0]==="+jsString(document.absoluteString)
+        let script="if ("+condition+") {"+relay+"}"
+        view.configuration.userContentController.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentStart,forMainFrameOnly:true,in:workspaceWorld))
+    }
+    private func showWelcome(){
+        workspaceStatus.isHidden=true
+        view.loadFileURL(entryURL,allowingReadAccessTo:entryURL.deletingLastPathComponent())
+    }
     @objc private func openPilotWorkspace() {
         guard let login=workspaceLogin, !signingIn else {return}
         signingIn=true
@@ -161,22 +182,13 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 let account: WorkspaceAccount
                 let fromBrowser=connectFromBrowser
                 connectFromBrowser=false
-                if invitation == nil, !fromBrowser, let existing=try await login.existing() { account=existing }
+                if invitation == nil, !fromBrowser {
+                    if let existing=try await login.existing() { account=existing }
+                    else if workspaceAccount == nil {showWelcome();return}
+                    else {throw NSError(domain:"DialogueWorkspace",code:401,userInfo:[NSLocalizedDescriptionKey:"Sign in again from workspace Settings."])}
+                }
                 else {account=try await login.signIn(invitation:invitation,expectedUser:workspaceAccount?.id)}
-                if let old=workspaceAccount, old.workspace.id != account.workspace.id {
-                    view.isHidden=true
-                    let closed=await withCheckedContinuation { continuation in
-                        stopBackend { ok in continuation.resume(returning:ok) }
-                    }
-                    guard closed else { showFailure("Reopen Dialogue to finish switching workspaces.");return }
-                    origin=nil;backend=nil;stopping=false;handshakeData.removeAll()
-                    input=Pipe();handshake=Pipe();workspaceAccount=nil;view.isHidden=false
-                }
-                if workspaceAccount == nil {
-                    workspaceStatus.removeFromSuperview()
-                    workspaceAccount=account
-                    startLocalApplication()
-                }
+                try await activateWorkspace(account)
                 if pendingInvitation != nil || connectFromBrowser {DispatchQueue.main.async { self.openPilotWorkspace() }}
             } catch {
                 if pendingInvitation == nil { pendingInvitation=invitation }
@@ -187,8 +199,34 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
         }
     }
+    private func activateWorkspace(_ account:WorkspaceAccount) async throws {
+        if let old=workspaceAccount, old.workspace.id != account.workspace.id {
+            view.isHidden=true
+            let closed=await withCheckedContinuation { continuation in
+                stopBackend { ok in continuation.resume(returning:ok) }
+            }
+            guard closed else {throw NSError(domain:"DialogueWorkspace",code:2,userInfo:[NSLocalizedDescriptionKey:"Reopen Dialogue to finish switching workspaces."])}
+            origin=nil;backend=nil;stopping=false;handshakeData.removeAll()
+            input=Pipe();handshake=Pipe();workspaceAccount=nil;view.isHidden=false
+        }
+        if workspaceAccount == nil {
+            workspaceStatus.removeFromSuperview()
+            workspaceAccount=account
+            startLocalApplication()
+        } else { workspaceAccount=account }
+    }
     @objc private func cancelPilotSignIn() { workspaceLogin?.cancel() }
-    @objc private func managePilotWorkspace() { NSWorkspace.shared.open(WorkspaceSignIn.origin.appendingPathComponent("settings")) }
+    @objc private func managePilotWorkspace() {
+        guard let origin, workspaceAccount != nil else {if !signingIn {openPilotWorkspace()};return}
+        if let page=view.url, isShell(page), page.path=="/settings.html" {
+            view.evaluateJavaScript("if (!document.querySelector('dialog[open]')) document.getElementById('members')?.scrollIntoView()")
+        } else {
+            var url=URLComponents(url:origin.appendingPathComponent("settings.html"),resolvingAgainstBaseURL:false)!
+            url.fragment="members"
+            view.load(URLRequest(url:url.url!))
+        }
+        window.makeKeyAndOrderFront(nil)
+    }
     @objc private func recoverPilotWorkspace() { NSWorkspace.shared.open(WorkspaceSignIn.origin.appendingPathComponent("recover")) }
     @objc private func signOutPilotWorkspace() {
         guard let login=workspaceLogin else {return}
@@ -344,7 +382,10 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         handshakeData.removeAll(); handshake.fileHandleForReading.readabilityHandler = nil
         startupTimeout?.invalidate()
         origin = url
-        // Main-frame presentation only. There is no native script-message handler.
+        #if DIALOGUE_WORKSPACE_PILOT
+        installWorkspaceRelay(for:url.appendingPathComponent("settings.html"))
+        #endif
+        // Presentation data is injected only into the application main frame.
         let js = "if(location.origin === " + jsString(ready.origin) + "){window.dialogueAppVersion=" + jsString(version) + ";}"
         view.configuration.userContentController.addUserScript(WKUserScript(source:js,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         view.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self] in
@@ -386,6 +427,9 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             decisionHandler(.cancel); return
         }
         if let frame = action.targetFrame, frame.isMainFrame {
+            #if DIALOGUE_WORKSPACE_PILOT
+            if origin==nil, workspaceAccount==nil, isEntry(url), action.sourceFrame.isMainFrame {decisionHandler(.allow);return}
+            #endif
             decisionHandler(isShell(url) && action.sourceFrame.isMainFrame ? .allow : .cancel);return
         }
         if action.targetFrame == nil {
@@ -476,6 +520,58 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {true}
 }
+#if DIALOGUE_WORKSPACE_PILOT
+extension DialogueApp: WKScriptMessageHandlerWithReply {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard message.webView===view, message.frameInfo.isMainFrame, message.name=="workspacePilot",
+              let page=view.url, let payload=message.body as? [String:String], let action=payload["action"],
+              let login=workspaceLogin else {replyHandler(nil,"Unavailable here.");return}
+        let entry=isEntry(page) && isEntry(message.frameInfo.request.url) && workspaceAccount==nil && origin==nil
+        let settings=isShell(page) && page.path=="/settings.html" && trusted(message.frameInfo)
+            && message.frameInfo.request.url?.path=="/settings.html"
+        guard entry || settings else {replyHandler(nil,"Unavailable here.");return}
+        Task {
+            do {
+                if entry && action=="previewInvite", let raw=payload["token"], raw.utf8.count==43 {
+                    replyHandler(try await login.previewInvitation(raw),nil);return
+                }
+                if entry && action=="authenticate" {
+                    guard !signingIn, let op=payload["operation"], ["register","login"].contains(op),
+                          let kind=payload["kind"], ["","team","invite"].contains(kind),
+                          (op=="login" || !kind.isEmpty), (payload["name"] ?? "").count<=80,
+                          (payload["workspace"] ?? "").count<=80, (payload["invite"] ?? "").utf8.count<=43 else {
+                        replyHandler(nil,"Finish the current sign-in or check the workspace details.");return
+                    }
+                    var flow=[URLQueryItem(name:"flow",value:op),URLQueryItem(name:"kind",value:kind)]
+                    for key in ["name","workspace","invite"] {if let value=payload[key],!value.isEmpty {flow.append(URLQueryItem(name:key,value:value))}}
+                    signingIn=true;defer {signingIn=false}
+                    let account=try await login.signIn(flow:flow)
+                    workspaceAccount=account;workspaceStatus.removeFromSuperview()
+                    replyHandler(true,nil);startLocalApplication();return
+                }
+                guard settings, let account=workspaceAccount else {replyHandler(nil,"Unavailable here.");return}
+                if action=="select", let id=payload["id"] {
+                    guard !signingIn else {replyHandler(nil,"Finish the current workspace change first.");return}
+                    signingIn=true;defer {signingIn=false}
+                    let next=try await login.selectWorkspace(id,account:account)
+                    try await activateWorkspace(next)
+                    replyHandler(true,nil);return
+                }
+                if action=="verify" {
+                    guard !signingIn else {replyHandler(nil,"Finish the open passkey request first.");return}
+                    signingIn=true;defer { signingIn=false }
+                    workspaceAccount=try await login.signIn(expectedUser:account.id,expectedWorkspace:account.workspace.id,
+                      flow:[URLQueryItem(name:"flow",value:"login"),URLQueryItem(name:"selected",value:account.workspace.id)])
+                    replyHandler(true,nil);return
+                }
+                replyHandler(try await login.settingsAction(action,id:payload["id"],account:account),nil)
+            } catch {replyHandler(nil,error.localizedDescription)}
+        }
+    }
+}
+#endif
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = DialogueApp()

@@ -129,6 +129,18 @@ def build(args):
             shutil.copy2(ROOT/fn,code/fn)
         (code/"mac").mkdir()
         shutil.copy2(ROOT/"mac/backend.cjs",code/"mac/backend.cjs")
+        if pilot:
+            entry=resources/"WorkspaceEntry"
+            shutil.copytree(ROOT/"workspaces/assets",entry/"assets")
+            for source in ["assets/fonts/InterTight-Latin.woff2","assets/design-v2/projects.svg",
+                           "assets/design-v2/settings.svg","assets/settings-v2/design-systems.svg","assets/empty-states/projects.png"]:
+                name="InterTight.woff2" if source.endswith(".woff2") else Path(source).name
+                shutil.copyfile(ROOT/source,entry/"assets"/name)
+            for source in ["mac/workspace-entry.html","mac/entry.css","workspaces/style.css","workspaces/index.js",
+                           "css/design-v2.css","js/workspace-client.js","mac/workspace-relay.js"]:
+                shutil.copy2(ROOT/source,entry/Path(source).name)
+            for name in ["Line","Line323553"]:
+                shutil.copy2(ROOT/"workspaces/assets"/(name+".svg"),code/"assets/design-v2"/(name+".svg"))
         unpack(files["node"],rt/"node",True)
         unpack(files["git"],rt/"git")
         unpack(files["python"],rt/"python",True)

@@ -106,7 +106,7 @@ test('two browser profiles create and join through the designed passkey flows', 
   // Exercise feedback without writing a fixture secret into the designer's clipboard.
   await a.evaluate('Object.defineProperty(navigator.clipboard,"writeText",{value:async value=>{if(value!==document.querySelector(".linkrow code").textContent)throw Error("Different code");}})');
   await click(a,'Copy');await shown(a,'Copied');await click(a,'I’ve saved my code');
-  await click(a,'Workspace settings');await shown(a,'First tester');
+  await a.navigate(f.origin+'/settings');await shown(a,'First tester');
   await click(a,'Invite to workspace');
   await shown(a,'Copy');
   const discarded=await a.evaluate('document.querySelector("input[readonly]").value');
@@ -147,7 +147,7 @@ test('two browser profiles create and join through the designed passkey flows', 
   await a.navigate(f.origin+'/admit#'+f.accounts.grant('admit').token);
   await shown(a,'Workspace name');await fill(a,['Second studio','First tester']);
   await click(a,'Continue');await click(a,'Use a saved passkey');await click(a,'Use this passkey');
-  await shown(a,'Second studio is ready');await click(a,'Workspace settings');
+  await shown(a,'Second studio is ready');await a.navigate(f.origin+'/settings');
   await shown(a,'Second studio');
   const second=f.accounts.db.prepare('SELECT id FROM workspaces WHERE name=?').get('Second studio').id;
   const owner=f.accounts.db.prepare('SELECT user FROM members WHERE workspace=?').get(second).user;
@@ -163,7 +163,7 @@ test('two browser profiles create and join through the designed passkey flows', 
   await fill(b,['Second tester',link]);await click(b,'Join workspace');
   await shown(b,'Use a saved passkey');await capture(b,'B2');await click(b,'Create a passkey');
   await shown(b,'I’ve saved my code');await capture(b,'B3',true);await click(b,'I’ve saved my code');
-  await click(b,'Workspace settings');await shown(b,'First tester');await shown(b,'Second tester');
+  await b.navigate(f.origin+'/settings');await shown(b,'First tester');await shown(b,'Second tester');
   assert.equal(await b.evaluate('document.body?.innerText.includes("Invite to workspace")'),false);
   assert.equal((await f.post('invite/preview',{token:new URL(link).hash.slice(1)})).status,410);
   await b.call('Network.clearBrowserCookies');
