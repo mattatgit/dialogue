@@ -37,12 +37,40 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
     private let window: NSWindow
     private var authentication: ASWebAuthenticationSession?
     private let store = WorkspaceSessionStore(service: "studio.idealogue.Dialogue.WorkspacePilot.session", account: WorkspaceSignIn.host)
+    // A successful Keychain read unlocks this app session. Only the native host
+    // holds the bearer in memory. The service still checks every protected request.
+    private enum SessionCache { case unread, loaded(String?) }
+    private var sessionCache: SessionCache = .unread
     private var issuedInvitation: (workspace:String, id:String, link:String)?
     private let network = URLSession(configuration:.ephemeral,delegate:WorkspaceNetwork(),delegateQueue:nil)
     #if DIALOGUE_WORKSPACE_LOOPBACK
     private let loopback = WorkspaceLoopback()
     #endif
-    init(_ window: NSWindow) { self.window = window }
+    init(_ window: NSWindow) {
+        self.window = window
+        super.init()
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification] {
+            center.addObserver(self, selector:#selector(releaseUnlockedSession), name:name, object:nil)
+        }
+    }
+    @objc private func releaseUnlockedSession() {
+        sessionCache = .unread
+        issuedInvitation = nil
+    }
+    private func sessionToken() throws -> String? {
+        if case .loaded(let value) = sessionCache { return value }
+        let value = try store.saved()
+        sessionCache = .loaded(value)
+        return value
+    }
+    private func discardSession(_ token:String) throws {
+        // An older request may finish after a replacement session has been saved.
+        guard case .loaded(let current) = sessionCache, current == token else {return}
+        sessionCache = .loaded(nil)
+        issuedInvitation = nil
+        try store.clear()
+    }
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
     func cancel() {
         #if DIALOGUE_WORKSPACE_LOOPBACK
@@ -79,17 +107,17 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         return account
     }
     func existing() async throws -> WorkspaceAccount? {
-        guard let token = try store.saved() else {return nil}
+        guard let token = try sessionToken() else {return nil}
         let account = try await profile(token)
-        if account == nil {try store.clear()}
+        if account == nil {try discardSession(token)}
         return account
     }
     func signOut() async throws {
-        if let token = try store.saved() {
+        if let token = try sessionToken() {
             let (_,status) = try await request("api/logout",body:[:],token:token)
             guard status == 200 || status == 401 else {throw WorkspaceIssue.message("Could not revoke the device session. Try again when connected.")}
+            try discardSession(token)
         }
-        try store.clear()
     }
     private static func secret() throws -> String {
         var bytes=[UInt8](repeating:0,count:32)
@@ -104,7 +132,10 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         let (data,status)=try await request("api/"+route,body:body,token:token)
         let value=try JSONSerialization.jsonObject(with:data)
         guard status==200 else {
-            if status==401 {throw WorkspaceIssue.message("This device session has ended. Sign in again to manage the workspace.")}
+            if status==401 {
+                if let token {try discardSession(token)}
+                throw WorkspaceIssue.message("This device session has ended. Sign in again to manage the workspace.")
+            }
             let message=(value as? [String:Any])?["error"] as? String
             throw WorkspaceIssue.message(message ?? "The workspace service could not complete this action.")
         }
@@ -116,7 +147,7 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
     }
 
     func selectWorkspace(_ id:String, account:WorkspaceAccount) async throws -> WorkspaceAccount {
-        guard account.workspaces.contains(where:{$0.id==id}), let token=try store.saved() else {throw WorkspaceIssue.message("Select a workspace you belong to.")}
+        guard account.workspaces.contains(where:{$0.id==id}), let token=try sessionToken() else {throw WorkspaceIssue.message("Select a workspace you belong to.")}
         _ = try await workspaceJSON("workspace/select",body:["workspace":id],token:token)
         guard let selected=try await profile(token), selected.id==account.id, selected.workspace.id==id else {
             throw WorkspaceIssue.message("Reopen Dialogue to confirm workspace access.")
@@ -127,7 +158,7 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
 
     // No browser-provided service URL, workspace or session credential is accepted.
     func settingsAction(_ action:String, id:String?, account:WorkspaceAccount) async throws -> Any {
-        guard let token=try store.saved() else {throw WorkspaceIssue.message("Sign in again to manage the workspace.")}
+        guard let token=try sessionToken() else {throw WorkspaceIssue.message("Sign in again to manage the workspace.")}
         let space=account.workspace.id, body=["workspace":space]
         switch action {
         case "workspaces":
@@ -217,8 +248,13 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
             _ = try await request("api/logout",body:[:],token:raw)
             throw WorkspaceIssue.message("Sign out of the current workspace before switching accounts.")
         }
-        let previous = try store.saved()
-        do { try store.save(raw) }
+        let previous: String?
+        do {
+            previous = try sessionToken()
+            try store.save(raw)
+            sessionCache = .loaded(raw)
+            issuedInvitation = nil
+        }
         catch {
             _ = try? await request("api/logout",body:[:],token:raw)
             throw error
