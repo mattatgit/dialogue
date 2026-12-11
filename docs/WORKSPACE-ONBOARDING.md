@@ -22,3 +22,9 @@ On a fresh Mac, Welcome opens over an inert Projects shell. The app shows the na
 Use the sidebar Settings item or Workspace → Workspace settings. The signed-in owner can create and copy an invitation there. Done keeps it active. Cancel or Escape revokes the invitation created by that dialog. The same section lists members and outstanding invitations and supports removing a member, revoking an invitation and switching between existing workspaces. Signed-in devices can be managed under Account. A sensitive action can ask for an explicit passkey verification. The old hosted management page remains available at its explicit address for compatible clients and exceptional account administration.
 
 This pair uses the existing hosted membership APIs. The revised hosted sign-in page understands the passkey action selected in the app. Pair the service before testing fresh sign-in. This change introduces no schema or profile migration. Device credentials stay in the native Keychain. The app forwards a fixed set of actions from its main Settings document through a private WebKit content world. The packaged first-launch document has separate, unauthenticated actions. Project frames receive neither relay.
+
+## Private invitation links
+
+On 11 December, Install observed that opening an HTTPS invitation on the second Mac reached the correct workspace’s join form in the browser. The same invitation can be pasted into Join a workspace in the app. Matt would like clicking the link to open that modal directly.
+
+For distribution, verify signed Universal Links with the browser fallback. For the internal pilot, evaluate an explicit Open in Dialogue action on the invitation page. Opening or transferring an invitation must keep it active until successful enrolment. The app must validate the intended workspace and keep the existing passkey and recovery steps.
