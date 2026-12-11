@@ -1,7 +1,7 @@
 // Only the signed-in pilot uses these hosted membership actions.
 import {node, confirmAction} from './design-shell.mjs';
 
-export function workspaceSettings(pilot, inviteRow) {
+export function workspaceSettings(pilot, inviteRow, localPhoto) {
   const call = window.dialogueWorkspaceAction;
   const section = document.getElementById('members');
   const members = section.querySelector('[data-settings-members]');
@@ -16,18 +16,39 @@ export function workspaceSettings(pilot, inviteRow) {
   inviteButton.disabled = false;
   const switcher=node('div',{className:'settings-rows'});
   section.querySelector('h2').after(switcher);
-  const devices=node('details',{className:'pilot-devices'},node('summary',{textContent:'Signed-in devices'}));
-  const deviceList=node('div',{className:'settings-rows'});devices.append(deviceList);
-  const deviceNotice=node('p',{role:'status',className:'settings-error'});devices.append(deviceNotice);
-  document.querySelector('#account').append(devices);
+  const sessions=node('dialog',{className:'design-dialog pilot-sessions'});
+  sessions.setAttribute('aria-labelledby','pilot-sessions-title');
+  const deviceList=node('div',{className:'settings-rows'});
+  const deviceNotice=node('p',{role:'status',className:'settings-error'});
+  const manager=button('Manage sessions',async()=>{
+    sessions.showModal();deviceList.replaceChildren();await loadDevices();
+  });
+  sessions.append(node('h1',{id:'pilot-sessions-title',textContent:'Sessions'}),deviceList,deviceNotice,
+    node('footer',{},button('Done',()=>sessions.close())));
+  sessions.onclose=()=>manager.focus();
+  document.body.append(sessions);
+  document.querySelector('#account').append(manager);
+  manager.classList.add('pilot-manage-sessions');
+  const sharePhoto=button('Use my current photo in the workspace',async()=>{
+    const url=new URL(localPhoto(),location.href);
+    if(url.origin!==location.origin)throw Error('Open your local profile photo first.');
+    const response=await fetch(url,{cache:'no-store'});
+    if(!response.ok)throw Error('Your local photo could not be opened.');
+    const blob=await response.blob(),reader=new FileReader();
+    if(blob.size>262144 || blob.type!=='image/png')throw Error('Choose a PNG photo for your workspace.');
+    const data=await new Promise((resolve,reject)=>{reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('Could not read the photo.'));reader.readAsDataURL(blob);});
+    await call('setPhoto',{png:data.split(',')[1]});await refresh();
+  });
+  sharePhoto.hidden=true;document.querySelector('[data-avatar-remove]').after(sharePhoto);
   async function loadDevices(){
     try {
       const rows=await call('devices');deviceNotice.replaceChildren();
+      rows.sort((a,b)=>Number(b.current)-Number(a.current));
       deviceList.replaceChildren(...rows.map(device=>{
-        const label=device.current?'This Mac':(device.kind==='mac'?'Dialogue for Mac':'Browser')+' · '+new Date(device.authenticated).toLocaleString();
+        const label=device.current?'This Mac':(device.kind==='mac'?'Mac app session':'Browser session')+' · '+new Date(device.authenticated).toLocaleString();
         const row=node('div',{className:'settings-row-card'},node('span',{textContent:label}));
         if(!device.current)row.append(button('Sign out',async()=>{
-          if(!await confirmAction('Sign out this device?',label,'Sign out'))return;
+          if(!await confirmAction('Sign out this session?',label,'Sign out'))return;
           try {await call('signOutDevice',{id:device.device});await loadDevices();}
           catch(error){report(deviceNotice,error,loadDevices);}
         }));
@@ -35,7 +56,7 @@ export function workspaceSettings(pilot, inviteRow) {
       }));
     }catch(error){report(deviceNotice,error,loadDevices);}
   }
-  devices.ontoggle=()=>{if(devices.open)loadDevices();};
+  window.addEventListener('focus',()=>{refresh();if(sessions.open)loadDevices();});
   let revision = 0;
 
   function report(target,error,retry) {
@@ -75,10 +96,13 @@ export function workspaceSettings(pilot, inviteRow) {
       if(sequence!==revision)return;
       switcher.replaceChildren(...spaces.filter(space=>!space.selected).map(space=>
         node('div',{className:'settings-row-card'},node('span',{textContent:space.name}),button('Open workspace',()=>call('select',{id:space.id})))));
-      members.replaceChildren(...people.map(person=>{
+      const portraits=await Promise.all(people.map(person=>person.avatar_hash?call('memberPhoto',{id:person.id}).catch(()=>null):null));
+      if(sequence!==revision)return;
+      sharePhoto.hidden=!localPhoto() || !people.some(person=>person.isSelf && !person.avatar_hash);
+      members.replaceChildren(...people.map((person,index)=>{
         const initials=person.name.trim().split(/\s+/).map(word=>Array.from(word)[0]).slice(0,2).join('').toUpperCase();
         const row=node('div',{className:'settings-row-card settings-member'},
-          node('span',{className:'settings-member-avatar',textContent:initials}),
+          node('span',{className:'settings-member-avatar'},portraits[index]?node('img',{src:portraits[index],alt:''}):initials),
           node('span',{className:'settings-member-copy'},node('strong',{textContent:person.name}),
             node('small',{textContent:person.role==='owner'?'Owner':'Member'})));
         if(pilot.role==='owner' && person.role!=='owner')row.append(button('Remove',()=>remove(person)));

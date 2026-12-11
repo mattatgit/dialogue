@@ -364,11 +364,12 @@ class WorkspaceIdentity {
     this.db.prepare('UPDATE users SET generation=generation+1 WHERE id=?').run(user);
     this.audit('recover',issuer,user);
   }
-  issueCode(session,{challenge,state,port}) {
+  issueCode(session,{challenge,state,port,expectedUser,expectedWorkspace}) {
     this.current(session,true);
     requireValue(session.kind==='web' && typeof challenge==='string' && typeof state==='string' && /^[\w-]{43}$/.test(challenge) && /^[\w-]{43}$/.test(state),400,'Invalid app sign-in.');
     const account=this.account(session);
     requireValue(!account.needsRecoveryCode && account.workspace,409,'Complete workspace and recovery setup first.');
+    requireValue((!expectedUser || account.id===expectedUser) && (!expectedWorkspace || account.workspace.id===expectedWorkspace),409,'The browser account or workspace changed. Restart this sign-in.');
     const raw=token();
     this.db.prepare('INSERT INTO app_codes (digest,session,proof,state,expires,return_port,workspace) VALUES (?,?,?,?,?,?,?)').run(digest(raw),session.hash,challenge,state,this.clock()+minutes(1),returnPort(port),account.workspace.id);
     return {code:raw,state};

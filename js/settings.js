@@ -59,7 +59,9 @@ async function avatarUpload(file) {
     if(bitmap.width>8192 || bitmap.height>8192)throw Error('Choose an image no larger than 8192 pixels on either side.');
     const canvas=document.createElement('canvas');canvas.width=canvas.height=256;
     const side=Math.min(bitmap.width,bitmap.height);canvas.getContext('2d').drawImage(bitmap,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side,0,0,256,256);
-    const png=canvas.toDataURL('image/png').split(',')[1],result=await api('/api/account/avatar','PUT',{png});
+    const png=canvas.toDataURL('image/png').split(',')[1];
+    if(refreshWorkspace)await window.dialogueWorkspaceAction('setPhoto',{png});
+    const result=await api('/api/account/avatar','PUT',{png});
     session.user.avatarUrl=result.avatarUrl;window.DialogueAccount.updateProfile(session.user);renderAvatar();await renderMembers();$('[data-profile-save]').textContent='Saved';
   } finally {bitmap.close();}
 }
@@ -90,7 +92,7 @@ function bindProfile() {
   target.addEventListener('click',()=>input.click());input.addEventListener('change',()=>{upload(input.files[0]);input.value='';});
   for(const event of ['dragenter','dragover'])target.addEventListener(event,e=>{e.preventDefault();target.classList.add('is-dragging');});
   target.addEventListener('dragleave',()=>target.classList.remove('is-dragging'));target.addEventListener('drop',e=>{e.preventDefault();target.classList.remove('is-dragging');upload(e.dataTransfer.files[0]);});
-  $('[data-avatar-remove]').addEventListener('click',e=>act(e.currentTarget,()=>withAvatarLock(async()=>{await api('/api/account/avatar','DELETE');session.user.avatarUrl=null;window.DialogueAccount.updateProfile(session.user);renderAvatar();await renderMembers();$('[data-profile-save]').textContent='Saved';})));
+  $('[data-avatar-remove]').addEventListener('click',e=>act(e.currentTarget,()=>withAvatarLock(async()=>{if(refreshWorkspace)await window.dialogueWorkspaceAction('removePhoto');await api('/api/account/avatar','DELETE');session.user.avatarUrl=null;window.DialogueAccount.updateProfile(session.user);renderAvatar();await renderMembers();$('[data-profile-save]').textContent='Saved';})));
 }
 function connectionMessage(message) {$('[data-connection-status]').textContent=message;}
 function providerRow(provider,icon) {
@@ -171,7 +173,7 @@ async function init() {
       const keyLabel=$('[data-passkey-count]');
       keyLabel.dataset.pilotPasskey='';keyLabel.textContent='Dialogue passkey';
       const {workspaceSettings}=await import('./workspace-settings.mjs');
-      refreshWorkspace=workspaceSettings(pilot,invite);
+      refreshWorkspace=workspaceSettings(pilot,invite,()=>session.user.avatarUrl);
     }
     $('#account-email').remove();document.querySelector('label[for=account-email]')?.remove();
   }

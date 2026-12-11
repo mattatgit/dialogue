@@ -40,6 +40,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var workspaceLogin: WorkspaceSignIn?
     private var workspaceAccount: WorkspaceAccount?
     private var connectFromBrowser = false
+    private var pendingBrowserJoin: (id:String, form:Bool)?
     private var pendingInvitation: String?
     private var signingIn = false
     private let workspaceStatus = NSTextField(wrappingLabelWithString: "Connecting to your workspace…")
@@ -154,9 +155,15 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     #if DIALOGUE_WORKSPACE_PILOT
     func application(_ application:NSApplication, open urls:[URL]) {
-        // A browser can wake the pilot. No credential or callback is accepted on this scheme.
-        guard urls.contains(where:{ $0.absoluteString == "dialogue-workspace-pilot://open" }) else { return }
-        connectFromBrowser=true
+        guard let url=urls.first(where:{$0.scheme=="dialogue-workspace-pilot"}) else {return}
+        if url.absoluteString=="dialogue-workspace-pilot://open" {connectFromBrowser=true}
+        else {
+            let parts=url.pathComponents
+            guard url.host=="join", url.user==nil, url.password==nil, url.port==nil, url.fragment==nil, url.query==nil,
+                  parts.count==3, ["form","continue"].contains(parts[1]), parts[2].utf8.count==43,
+                  parts[2].range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil else {return}
+            pendingBrowserJoin=(parts[2],parts[1]=="form")
+        }
         openPilotWorkspace()
     }
     private func installWorkspaceRelay(for document:URL) {
@@ -166,33 +173,46 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let script="if ("+condition+") {"+relay+"}"
         view.configuration.userContentController.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentStart,forMainFrameOnly:true,in:workspaceWorld))
     }
-    private func showWelcome(){
+    private func showWelcome(prepared:String? = nil){
         workspaceStatus.isHidden=true
-        view.loadFileURL(entryURL,allowingReadAccessTo:entryURL.deletingLastPathComponent())
+        var components=URLComponents(url:entryURL,resolvingAgainstBaseURL:false)!
+        if let prepared {components.fragment="join="+prepared}
+        view.loadFileURL(components.url!,allowingReadAccessTo:entryURL.deletingLastPathComponent())
     }
     @objc private func openPilotWorkspace() {
         guard let login=workspaceLogin, !signingIn else {return}
         signingIn=true
         workspaceStatus.stringValue = "Checking for a saved workspace session…"
         Task {
-            defer {signingIn=false}
+            defer {
+                signingIn=false
+                if pendingBrowserJoin != nil || connectFromBrowser {DispatchQueue.main.async { self.openPilotWorkspace() }}
+            }
+            let join=pendingBrowserJoin
+            pendingBrowserJoin=nil
             let invitation=pendingInvitation
             pendingInvitation=nil
             do {
                 let account: WorkspaceAccount
                 let fromBrowser=connectFromBrowser
                 connectFromBrowser=false
-                if invitation == nil, !fromBrowser {
+                if let join {
+                    let existing=try await login.existing()
+                    if join.form && existing==nil {showWelcome(prepared:join.id);return}
+                    account=try await login.signIn(expectedUser:workspaceAccount?.id ?? existing?.id,
+                      flow:[URLQueryItem(name:"flow",value:"join"),URLQueryItem(name:"prepared",value:join.id)])
+                } else if invitation == nil, !fromBrowser {
                     if let existing=try await login.existing() { account=existing }
                     else if workspaceAccount == nil {showWelcome();return}
                     else {throw NSError(domain:"DialogueWorkspace",code:401,userInfo:[NSLocalizedDescriptionKey:"Sign in again from workspace Settings."])}
                 }
                 else {
                     workspaceStatus.stringValue = "Opening your browser for sign-in. You can cancel from the Workspace menu."
-                    account=try await login.signIn(invitation:invitation,expectedUser:workspaceAccount?.id)
+                    let existing=try await login.existing()
+                    account=try await login.signIn(invitation:invitation,expectedUser:workspaceAccount?.id ?? existing?.id)
                 }
                 try await activateWorkspace(account)
-                if pendingInvitation != nil || connectFromBrowser {DispatchQueue.main.async { self.openPilotWorkspace() }}
+                if pendingInvitation != nil {DispatchQueue.main.async { self.openPilotWorkspace() }}
             } catch {
                 if pendingInvitation == nil { pendingInvitation=invitation }
                 workspaceStatus.stringValue = "Choose Workspace → Connect this Mac to sign in."
@@ -548,6 +568,10 @@ extension DialogueApp: WKScriptMessageHandlerWithReply {
                     }
                     var flow=[URLQueryItem(name:"flow",value:op),URLQueryItem(name:"kind",value:kind)]
                     for key in ["name","workspace","invite"] {if let value=payload[key],!value.isEmpty {flow.append(URLQueryItem(name:key,value:value))}}
+                    if let prepared=payload["prepared"], !prepared.isEmpty {
+                        guard kind=="invite",page.fragment=="join="+prepared else {replyHandler(nil,"Reopen the invitation.");return}
+                        flow.append(URLQueryItem(name:"prepared",value:prepared))
+                    }
                     signingIn=true;defer {signingIn=false}
                     let account=try await login.signIn(flow:flow)
                     workspaceAccount=account;workspaceStatus.removeFromSuperview()
@@ -568,7 +592,7 @@ extension DialogueApp: WKScriptMessageHandlerWithReply {
                       flow:[URLQueryItem(name:"flow",value:"login"),URLQueryItem(name:"selected",value:account.workspace.id)])
                     replyHandler(true,nil);return
                 }
-                replyHandler(try await login.settingsAction(action,id:payload["id"],account:account),nil)
+                replyHandler(try await login.settingsAction(action,id:payload["id"],account:account,png:payload["png"]),nil)
             } catch {replyHandler(nil,error.localizedDescription)}
         }
     }

@@ -68,3 +68,6 @@ button:disabled{cursor:default}
 .copy-button{margin-left:auto;background:#ebebeb;color:#515551;min-width:64px}
 .copy-button:hover{background:#ddd}
 #notice{margin:12px 0 0}
+footer.join-footer{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px}
+footer.join-footer #notice{display:block;margin:0;text-align:left;min-width:0;line-height:1.4;overflow-wrap:anywhere}
+.form>.secondary{justify-self:start}

@@ -633,6 +633,7 @@ html[data-local-design] .review-composer:is([data-state="focused"], [data-state=
 .pilot-invite-dialog footer .design-primary { min-width:74px; }
 .pilot-invite-dialog [role=status]:empty { display:none; }
 
-.pilot-devices { margin-top:16px; }
-.pilot-devices summary { cursor:pointer; font-weight:600; }
-.pilot-devices[open] summary { margin-bottom:12px; }
+.pilot-manage-sessions { margin-top:16px; }
+.pilot-sessions { width:min(408px,calc(100vw - 32px)); max-height:80vh; overflow:auto; }
+.pilot-sessions h1 { font-size:16px; margin:0 0 16px; }
+.pilot-sessions .settings-row-card { justify-content:space-between; }

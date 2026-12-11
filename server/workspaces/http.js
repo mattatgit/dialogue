@@ -5,7 +5,7 @@ const path = require('node:path');
 const { isIP } = require('node:net');
 const { AccountError, digest } = require('../accounts');
 const { avatarPNG } = require('../avatar');
-const { WorkspaceIdentity, requireValue } = require('./identity');
+const { WorkspaceIdentity, requireValue, token } = require('./identity');
 const root = path.resolve(__dirname,'../..');
 const files = new Map();
 for (const name of ['/', '/invite', '/recover', '/admit', '/connect', '/connected', '/settings']) files.set(name,['workspaces/index.html','text/html; charset=utf-8']);
@@ -36,6 +36,10 @@ function createWorkspaceServer({directory,origin,applicationId,behindProxy=false
   }
   const admissionCookie=secure?'__Host-DialoguePilotAdmission':'DialoguePilotAdmissionLocal';
   const admissionHeader=(raw,maxAge)=>admissionCookie+'='+raw+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+maxAge+(secure?'; Secure':'');
+  // The public launch ID carries no invitation or account authority. Only the
+  // browser that prepared it holds the second, HttpOnly value for this lookup.
+  const inviteBrowserCookie=secure?'__Host-DialogueInviteBrowser':'DialogueInviteBrowserLocal';
+  const preparedInvites=new Map();
   const server=http.createServer(async(req,res)=>{
     const json=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
     try {
@@ -97,8 +101,30 @@ function createWorkspaceServer({directory,origin,applicationId,behindProxy=false
         }
         return json(result);
       }
+      if(route==='/api/invite/prepare' || route==='/api/invite/resume'){
+        const now=accounts.clock();
+        for(const [id,item] of preparedInvites)if(item.expires<=now)preparedInvites.delete(id);
+        const cookieValue=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith(inviteBrowserCookie+'='))?.slice(inviteBrowserCookie.length+1);
+        if(route==='/api/invite/prepare'){
+          const preview=accounts.previewInvite(body.token), name=typeof body.name==='string'?body.name.trim():'';
+          requireValue(name.length<=80,400,'Enter a shorter name.');
+          requireValue(preparedInvites.size<512,429,'Try opening the invitation again in a few minutes.');
+          const id=token(), browser=/^[\w-]{43}$/.test(cookieValue||'')?cookieValue:token();
+          preparedInvites.set(id,{browser,invite:body.token,name,user:session?.user,expires:Math.min(preview.expires,now+600000)});
+          res.setHeader('Set-Cookie',inviteBrowserCookie+'='+browser+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=600'+(secure?'; Secure':''));
+          return json({id});
+        }
+        const item=preparedInvites.get(body.id);
+        requireValue(item && item.browser===cookieValue,410,'Open the invitation in the browser Dialogue uses, or paste the original invitation link here.');
+        requireValue(!item.user || item.user===session?.user,409,'The browser account changed. Reopen your invitation to choose the intended account.');
+        const preview=accounts.previewInvite(item.invite);
+        return json({...preview,token:item.invite,name:item.name});
+      }
       if(route==='/api/invite/preview') return json(accounts.previewInvite(body.token));
-      if(route==='/api/invite/join') return json(accounts.join(session,body.token));
+      if(route==='/api/invite/join'){
+        if(body.expectedUser)requireValue(session?.user===body.expectedUser,409,'The account changed. Reopen the invitation.');
+        return json(accounts.join(session,body.token));
+      }
       if(route==='/api/app/code') return json(accounts.issueCode(session,body));
       if(exchange) return json({token:accounts.exchange(body)});
       accounts.current(session);
@@ -120,7 +146,7 @@ function createWorkspaceServer({directory,origin,applicationId,behindProxy=false
       if(route==='/api/recovery/eligible')return json(accounts.db.prepare('SELECT id,name FROM users WHERE recovery_admin=?').all(session.user));
       if(route==='/api/recovery/designate'){accounts.designate(session,body.id);return json({});}
       if(route==='/api/recovery/authorise')return json(accounts.recover(session,body.user));
-      if(route==='/api/workspace/members')return json(accounts.members(session,body.workspace));
+      if(route==='/api/workspace/members')return json(accounts.members(session,body.workspace).map(person=>({...person,isSelf:person.id===session.user})));
       if(route==='/api/workspace/remove'){accounts.removeMember(session,body.workspace,body.user);return json({});}
       if(route==='/api/workspace/invitations')return json(accounts.invitations(session,body.workspace));
       if(route==='/api/workspace/invite')return json(accounts.invite(session,body.workspace));

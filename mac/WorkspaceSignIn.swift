@@ -157,7 +157,7 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
     }
 
     // No browser-provided service URL, workspace or session credential is accepted.
-    func settingsAction(_ action:String, id:String?, account:WorkspaceAccount) async throws -> Any {
+    func settingsAction(_ action:String, id:String?, account:WorkspaceAccount, png:String? = nil) async throws -> Any {
         guard let token=try sessionToken() else {throw WorkspaceIssue.message("Sign in again to manage the workspace.")}
         let space=account.workspace.id, body=["workspace":space]
         switch action {
@@ -168,6 +168,22 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         case "signOutDevice":
             guard let id,id.range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil else {throw WorkspaceIssue.message("Select a device.")}
             return try await workspaceJSON("device/revoke",body:["device":id],token:token)
+        case "memberPhoto":
+            guard let id, id.utf8.count==43, id.range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil else {
+                throw WorkspaceIssue.message("Choose a workspace member.")
+            }
+            let (image,status)=try await request("api/avatar/"+id,token:token)
+            if status==401 {try discardSession(token);throw WorkspaceIssue.message("Sign in again to view workspace photos.")}
+            guard status==200, image.count<=262144 else {throw WorkspaceIssue.message("The workspace photo is unavailable.")}
+            return "data:image/png;base64,"+image.base64EncodedString()
+        case "setPhoto", "removePhoto":
+            var value:Any = NSNull()
+            if action=="setPhoto" {
+                guard let png, !png.isEmpty, png.utf8.count<=350000 else {throw WorkspaceIssue.message("Choose a smaller workspace photo.")}
+                value=png
+            }
+            _ = try await workspaceJSON("avatar",body:["png":value],token:token)
+            return true
         case "members":
             return try await workspaceJSON("workspace/members",body:body,token:token)
         case "invitations":
@@ -207,7 +223,7 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         start.queryItems=[URLQueryItem(name:"challenge",value:proof),URLQueryItem(name:"state",value:state)]
         if let flow {
             var fragment=URLComponents()
-            fragment.queryItems=flow
+            fragment.queryItems=flow+(expectedUser.map { [URLQueryItem(name:"expected",value:$0)] } ?? [])
             start.percentEncodedFragment=fragment.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
         } else { start.fragment=invitation }
         var exchange: [String:Any] = ["state":state,"verifier":verifier]

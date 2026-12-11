@@ -19,6 +19,8 @@ let invited=(incoming==='/invite'||appRequest) && !handoff?fragment:'';
 let recovery=incoming==='/recover'?fragment:'';
 let account=null;
 let pending=null;
+let preparedLocal=inApp && /^join=[\w-]{43}$/.test(fragment)?fragment.slice(5):'';
+let browserOnly=false;
 const draft={workspace:'',name:'',invite:invited};
 let screenEpoch=0;
 const interruptedHandoff=appRequest && !fragment && history.state?.passkeyHandoff===true;
@@ -55,6 +57,7 @@ function picture(name,css,alt='') {
   const img=el('img',null,css);img.src='assets/'+name+'.svg';img.alt=alt;return img;
 }
 function titled(text) {
+  if(screen.contains(notice))screen.after(notice);
   screenEpoch++;screen.className='';notice.textContent='';screen.replaceChildren();
   const heading=el('h1',text);heading.id='title';screen.append(heading);
 }
@@ -81,7 +84,8 @@ function rawLink(value,route) {
   return url.hash.slice(1);
 }
 function welcome() {
-  pending=null;
+  pending=null;preparedLocal='';
+  if(screen.contains(notice))screen.after(notice);
   screenEpoch++;screen.replaceChildren();notice.textContent='';screen.className='entry';
   const head=el('header',null,'welcome'),title=el('h1','Welcome to Dialogue');title.id='title';
   head.append(picture('DialogueLogo'),title,el('p','How would you like to get started?'));screen.append(head);
@@ -118,7 +122,16 @@ function previewInvite(token) {
 }
 function openPasskey(operation) {
   return window.dialogueWorkspaceAction('authenticate',{operation,kind:pending||'',name:draft.name.trim(),
-    workspace:draft.workspace.trim(),invite:pending==='invite'?invited:''});
+    workspace:draft.workspace.trim(),prepared:pending==='invite'?preparedLocal:'',invite:pending==='invite'?invited:''});
+}
+async function openJoinInApp(token,name,form){
+  const {id}=await api('invite/prepare',{token,name});
+  const href='dialogue-workspace-pilot://join/'+(form?'form':'continue')+'/'+id;
+  titled('Opening Dialogue');
+  screen.append(el('p','If the app didn’t open, try again or continue in this browser.'));
+  const open=el('a','Open in Dialogue','action primary');open.href=href;
+  footer(action('Continue in this browser',()=>{browserOnly=true;details('invite');}),open);
+  location.assign(href);
 }
 function details(kind) {
   const join=kind==='invite';pending=kind;
@@ -129,21 +142,24 @@ function details(kind) {
   const name=field(body,'Your name',draft.name||account?.name||'');
   name.placeholder='What should we call you?';name.maxLength=80;
   if(workspace)workspace.maxLength=80;
-  const invite=join?field(body,'Your invite code',draft.invite):null;
+  const invite=join && !preparedLocal?field(body,'Your invite code',draft.invite):null;
+  if(join && preparedLocal)body.append(el('p','Using the invitation you opened in your browser.'));
   if(invite)invite.placeholder='Paste your invite code here';
   let validToken='',sequence=0;
   const next=action(join?'Join workspace':'Continue',async()=>{
-    if(join){
+    if(join && !preparedLocal){
       await previewInvite(validToken);
       invited=validToken;
+      if(incoming==='/invite' && !browserOnly)return openJoinInApp(invited,name.value.trim(),false);
       if(account){await applyIntent();return;}
-    }else if(!inApp){await api('admission/check',{});}
+    }else if(!join && !inApp){await api('admission/check',{});}
     passkeyView();
   },'primary');
   function update(){
     draft.name=name.value;
     if(workspace)draft.workspace=workspace.value;
-    next.disabled=!name.value.trim() || (join?!validToken:!draft.workspace.trim());
+    next.disabled=!name.value.trim() || (join?!preparedLocal && !validToken:!draft.workspace.trim());
+    if(openApp)openApp.disabled=!validToken;
   }
   async function validateInvite(){
     const n=++sequence;
@@ -160,11 +176,15 @@ function details(kind) {
   }
   name.oninput=update;if(workspace)workspace.oninput=update;
   if(invite)invite.oninput=validateInvite;
-  footer(action('Back',welcome),next);update();if(invite)validateInvite();
+  const openApp=join && incoming==='/invite' && !browserOnly?action('Open in Dialogue',()=>openJoinInApp(validToken,name.value.trim(),true)):null;
+  if(openApp)body.append(openApp);
+  const navigation=footer(action('Back',welcome),next);
+  if(join){navigation.classList.add('join-footer');navigation.prepend(notice);}
+  update();if(invite)validateInvite();
 }
 async function applyIntent(){
   try {
-    if(pending==='invite') account=await api('invite/join',{token:invited});
+    if(pending==='invite') account=await api('invite/join',{token:invited,expectedUser:handoff?.get('expected') || account?.id});
     if(pending==='team') account=await api('workspace/create',{workspace:draft.workspace});
   }catch(error){
     if([400,403,404,410].includes(error.status) && pending)details(pending);
@@ -230,12 +250,15 @@ async function finishConnection() {
     titled('Return to Dialogue');
     screen.append(el('p','Open '+active.name+' in Dialogue on this Mac.'));
     const connect=async()=>{
-      const {code,state}=await api('app/code',appRequest);
+      const {code,state}=await api('app/code',{...appRequest,expectedUser:account.id,expectedWorkspace:active.id});
       if(appRequest.port!==undefined){returnToMac({code,state});return;}
       const link=el('a','Return to Dialogue','action');link.href='/connected#'+new URLSearchParams({code,state});screen.append(link);
     };
     footer(action('Return to Dialogue',connect,'primary'));
     await connect();
+  }else if(incoming==='/invite' && browserOnly){
+    titled('You’ve joined '+active.name);
+    screen.append(el('p','Open Dialogue and choose Sign in with the passkey for '+account.name+'.'));
   }else{
     titled('Workspace ready');screen.append(el('p',active.name+' is ready to open in Dialogue.'));
     const open=el('a','Open Dialogue','action primary');open.href='dialogue-workspace-pilot://open';
@@ -333,11 +356,26 @@ async function manage() {
 // Reuse the hosted ceremony and the original app-bound return. Handoff details
 // travel in the fragment and are removed from browser history on arrival.
 async function browserPasskey(){
-  const operation=handoff.get('flow'), kind=handoff.get('kind') || '';
+  const operation=handoff.get('flow'), prepared=handoff.get('prepared'), expected=handoff.get('expected');
+  let kind=handoff.get('kind') || '', staged;
+  if(prepared){
+    try {staged=await api('invite/resume',{id:prepared});}
+    catch(error){
+      if(![409,410].includes(error.status))throw error;
+      draft.invite='';details('invite');notice.textContent=error.message;return;
+    }
+    kind='invite';invited=staged.token;draft.invite=invited;
+    if(operation==='join'){
+      pending='invite';draft.name=staged.name;
+      if(expected && account?.id!==expected){loginView(true);return;}
+      if(!account && draft.name){passkeyView();return;}
+      details('invite');return;
+    }
+  }
   if(!['register','login'].includes(operation) || !['team','invite',''].includes(kind) || (operation==='register' && !kind))
     throw Error('Restart this sign-in from Dialogue.');
   pending=kind;draft.name=handoff.get('name')||'';draft.workspace=handoff.get('workspace')||'';
-  invited=kind==='invite'?inviteToken(handoff.get('invite')||''):'';
+  invited=kind==='invite'?(staged?.token || inviteToken(handoff.get('invite')||'')):'';
   const target=kind==='invite'?(await previewInvite(invited)).workspaceName:draft.workspace;
   const register=operation==='register', label=register?'Create a passkey':'Use this passkey';
   titled(register?'Create a passkey':'Sign in to Dialogue');
@@ -362,7 +400,7 @@ async function start() {
   if(inApp){
     const dialog=document.querySelector('dialog');
     if(!dialog.open){dialog.oncancel=e=>e.preventDefault();dialog.showModal();}
-    welcome();return;
+    if(preparedLocal)details('invite');else welcome();return;
   }
   try {account=await api('account');} catch(error){if(error.status!==401)throw error;account=null;}
   if(incoming==='/connected'){titled('Return to Dialogue');screen.append(el('p','Reopen sign-in on the Mac where you started.'));return;}
