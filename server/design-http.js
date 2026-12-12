@@ -81,7 +81,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
       }
       if (op === 'preview') {
         const granted = design.grant(b, rev, who, headersFor(req));
-        if (granted) return json({ url: granted, revision: rev.id });
+        if (granted) return json({ url: granted, revision: rev.id, fixedViewport: rev.fixedViewport || null });
         // Only the owner may run a managed-only revision. Keep historical
         // and teammate viewing completely independent of agent/runner startup.
         if (
@@ -91,8 +91,8 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
           !rev.browserOutput &&
           design.workers.mac.admitted(design.origin(id))
         ) {
-          if (design.requests.active.has(b.workspaceId))
-            return json({ url: null, message: 'The live preview will resume after this edit.' });
+          if (design.requests.active.has(b.workspaceId) && !design.canKeepManagedPreview())
+            return json({ url: null, hold: rev.id, message: 'The live preview will resume after this edit.' });
           const { repo } = await design.engine(b);
           const frozen = await repo.ensureWorkspace(rev.sha);
           const previous = design.managed.get(id);
@@ -107,6 +107,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
               repo,
               isDefault: false,
               readOnly: true,
+              captureThumbnail: false, // Its immutable checkpoint already has the verified thumbnail.
               head: async () => rev.sha
             },
             () => {}
@@ -116,7 +117,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
             await entry.runner?.starting;
             if (entry.runner?.state !== 'ready')
               throw new CatalogError(409, 'The live preview could not start.');
-            const key = 'owner-managed:' + id + ':' + who.session.hash;
+            const key = 'owner-managed:' + id + ':' + rev.id + ':' + who.session.hash;
             design.proxy.register(key, () => {
               if (
                 !design.accounts.db
@@ -138,6 +139,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
             return json({
               url: design.proxy.urlFor(key, { headers: headersFor(req) }).replace(/\/$/, '') + rev.entry,
               revision: rev.id,
+              fixedViewport: rev.fixedViewport || null,
               managed: true
             });
           } finally {
@@ -160,7 +162,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
     }
     if (req.method === 'POST') {
       if (op === 'stop') {
-        await design.requests.stop(b.workspaceId, 'Stopped by the project owner.');
+        await design.requests.stop(b.workspaceId, 'Stopped by the project owner.', url.searchParams.get('request'));
         return json({ stopped: true });
       }
       if (op === 'duplicate')
@@ -198,6 +200,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
                 feedback: old.feedback,
                 figmaUrl: old.figmaUrl,
                 anchor: old.anchor,
+                canvasViewport: old.canvasViewport,
                 attachments
               })
             },
@@ -205,7 +208,7 @@ function designHttp(design, { sendJson, readJson, identity, headersFor }) {
           );
         } else if (op === 'requests')
           return json({ request: await design.startEdit(b, who, await body()) }, 202);
-        else if (op === 'restore') return json({ checkpoint: await design.restore(b, revision) });
+        else if (op === 'restore') return json({ checkpoint: await design.restore(b, revision, (await body()).canvasViewport) });
         else throw new CatalogError(404, 'Unknown project action.');
         return json({ ok: true });
       });

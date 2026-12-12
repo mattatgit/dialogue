@@ -4,6 +4,8 @@
 const path = require('node:path');
 const { outputSpec, asset } = require('./browser-output.js');
 
+const { validViewport, maxViewportDimension } = require('../js/design-viewport.mjs');
+
 const RECIPE_PATH = '.dialogue/preview.json';
 const KINDS = new Set(['static', 'server', 'bundle']);
 const RELOADS = new Set(['dialogue', 'self']);
@@ -49,6 +51,10 @@ function parseRecipe(text) {
     if (raw.kind === 'server' && !start) throw new Error('A "server" recipe needs a "start" command that listens on $PORT.');
 
     const output = raw.browserOutput === undefined ? {} : {browserOutput: outputSpec(raw.browserOutput)};
+    if (raw.viewport !== undefined) {
+      if (!validViewport(raw.viewport)) throw Error('Viewport width and height must be whole CSS pixels between 1 and ' + maxViewportDimension + '.');
+      output.viewport = {width: raw.viewport.width, height: raw.viewport.height};
+    }
     if (raw.kind === 'bundle' && (!start || !output.browserOutput)) throw Error('A bundle needs a finite build command in start and declared browserOutput.');
     if (raw.transport !== undefined) {
       if (raw.kind !== 'server' || raw.transport !== 'socket') throw Error('Managed local previews use socket transport.');

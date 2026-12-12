@@ -136,7 +136,11 @@ class MacWorkers {
   invoke(role, ...args) {
     return exec(python, ['-I','-B',helper,role,this.root,...args], {env:helperEnv, timeout:12000});
   }
-  spawn(bin,args,options,id) {
+  spawn(bin,args,options,id,background) {
+    if (background) {
+      args = ['-f', path.join(__dirname, 'mac-background.sb'), bin, ...args];
+      bin = '/usr/bin/sandbox-exec';
+    }
     const io = Array.isArray(options.stdio) ? [...options.stdio] : Array(3).fill(options.stdio || 'pipe');
     const leaseIndex = io.length;
     const request = JSON.stringify({bin,args,cwd:options.cwd,env:options.env || process.env}) + '\n';

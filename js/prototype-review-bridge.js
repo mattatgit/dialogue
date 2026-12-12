@@ -40,9 +40,21 @@
     const children = [...(document.body?.children || [])].filter(usable);
     return children.length === 1 ? children[0] : null;
   }
+  function isolatedComponent(el) {
+    if (!el) return false;
+    if (el.matches('[data-dialogue-root], .landline-device, .landline')) return true;
+    if (document.documentElement.scrollHeight > innerHeight + 1 || document.documentElement.scrollWidth > innerWidth + 1) return false;
+    // A page landmark can have siblings such as a header or footer. Never clip those away.
+    for (let node = el; node && node !== document.body; node = node.parentElement) {
+      if ([...node.parentElement.children].some(sibling => sibling !== node && usable(sibling))) return false;
+    }
+    return true;
+  }
   function layout() {
     const el = root();
     send('layout', {
+      isolatedComponent: isolatedComponent(el),
+      hasShadow: !!el && getComputedStyle(el).boxShadow !== 'none',
       origin: el ? rect(el) : { x: 0, y: 0, width: innerWidth, height: innerHeight },
       radius: el ? cornerRadius(el) : { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
       viewport: { width: innerWidth, height: innerHeight },
@@ -66,9 +78,11 @@
     const m = event.data;
     if (event.source !== parent || event.origin !== parentOrigin || m?.scope !== 'dialogue-review' || m.channel !== channel) return;
     if (m.type === 'measure') { layout(); return; }
-    if (m.type !== 'probe' || !Number.isFinite(m.x) || !Number.isFinite(m.y) || !['hover', 'select'].includes(m.action)) return;
+    if (m.type !== 'probe' || !Number.isFinite(m.x) || !Number.isFinite(m.y) || !['hover', 'select', 'arrow'].includes(m.action)) return;
     if (m.x < 0 || m.y < 0 || m.x >= innerWidth || m.y >= innerHeight) return;
-    const el = document.elementFromPoint(m.x, m.y);
+    const hit = document.elementFromPoint(m.x, m.y);
+    const semantic = m.action === 'arrow' && hit?.closest('h1,h2,h3,h4,h5,h6,button,a,label,input,textarea,[role=button],[role=heading]');
+    const el = semantic || hit;
     if (!usable(el)) return;
     // No input values, HTML source, cookies, or storage are included in a selection.
     send('selection', { action: m.action, requestId: m.requestId, selection: {

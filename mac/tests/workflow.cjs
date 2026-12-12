@@ -12,6 +12,11 @@ const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const seen = new Set();
 const page = label => '<!doctype html><meta charset="utf-8"><title>Dock</title><style>body{background:'+ (label === 'Pocket dock' ? '#df0bad' : '#f9c806') +';margin:0}main{position:absolute;left:80px;top:100px;width:280px;height:180px;border-radius:22px;background:white}h1{margin:12px}</style><main data-dialogue-root><h1>'+label+'</h1><button onclick="this.textContent=\'Opened\'">Notes</button></main>';
 function changes(text) {
+  if (text.includes('Hold checkpoint for')) return {
+    'site/index.html': '<body>Checkpoint fixture: ' + (text.includes('app quit') ? 'quit' : 'stop') +
+      '<script>window.requestAnimationFrame = () => 0</script></body>',
+    '.dialogue/preview.json': JSON.stringify({version:1,kind:'static',root:'.',browserOutput:{directory:'site'}})
+  };
   if(text.includes('Break the preview')) return {'site/index.html':'<!doctype html><body></body>'};
   if(text.includes('Use the managed preview')) return {
     'package.json':JSON.stringify({name:'dock-review',version:'1.0.0',private:true,dependencies:{'dock-label':'file:./dock-label'}}),
@@ -79,7 +84,7 @@ async function main() {
     }
     const providers=(await api('/api/agent/providers')).providers;
     assert.ok(providers.some(p=>p.id==='mac-review'),'Native OMP discovered the disposable provider: '+JSON.stringify(providers.map(p=>p.id)));
-    const creating = mode === 'create' || mode === 'static';
+    const creating = ['create','static','preview-lifecycle'].includes(mode);
     if(creating){
       await api('/api/agent/login',{providerId:'mac-review'});
       await wait(async()=>(await api('/api/agent/providers')).providers.some(p=>p.id==='mac-review'&&p.authenticated),'provider connection');
@@ -107,10 +112,10 @@ async function main() {
     }
     const project=(await api('/api/design/projects',{name:'Pocket dock',prompt:'Create the Pocket dock prototype'})).project;
     const base='/api/design/projects/'+project.id;
-    async function edit(feedback,anchor){
+    async function edit(feedback,anchor,expected='completed'){
       const {request}=await api(base+'/requests',{feedback,anchor});
       const result=await wait(async()=>{const r=(await api(base+'/conversation')).requests.find(r=>r.id===request.id);return r&&r.finishedAt&&r;},feedback);
-      assert.equal(result.status,'completed',JSON.stringify(result));
+      assert.equal(result.status,expected,JSON.stringify(result));
       return (await api(base)).project;
     }
     let good=await edit('Create the Pocket dock prototype');
@@ -125,7 +130,7 @@ async function main() {
       await fs.writeFile(receipt,JSON.stringify({id:project.id,latest:good.latest,count:good.history.length,requests:4}));
       return;
     }
-    const failed=await edit('Break the preview');
+    const failed=await edit('Break the preview',undefined,'failed');
     assert.equal(failed.latest,good.latest);assert.equal(failed.history.at(-1).state,'failed');
     await api(base+'/restore/'+good.latest,{});
     const managed=await edit('Use the managed preview');
@@ -144,6 +149,35 @@ async function main() {
     await wait(()=>browser.evaluate('document.querySelector("h1")?.textContent==="Managed dock"'),'managed browser page');
     assert.equal(await browser.evaluate('(()=>{const b=document.querySelector("button");b.click();return b.textContent;})()'),'1');
     await browser.close();browser=null;await runtime.shutdown();
+    if (mode === 'preview-lifecycle') {
+      const records = path.join(profile,'data/workers/records');
+      async function browsers() {
+        const all = await Promise.all((await fs.readdir(records)).filter(f=>f.endsWith('.json')).map(async f=>
+          JSON.parse(await fs.readFile(path.join(records,f),'utf8'))));
+        return all.filter(w=>w.kind==='browser' && w.attribution.project===project.id && !w.finishedAt);
+      }
+      for (const reason of ['stop','app quit']) {
+        await api(base+'/requests',{feedback:'Hold checkpoint for '+reason});
+        await wait(async()=>(await browsers()).length===1,'checkpoint browser launch');
+        const retained=await api(base+'/preview');
+        assert.equal(retained.revision,managed.latest);
+        assert.equal(retained.url,preview.url);
+        assert.equal(retained.managed,true);
+        if (reason==='stop') {
+          await api(base+'/stop',{});
+          assert.equal((await api(base)).project.latest,managed.latest);
+          const stopped=(await api(base+'/conversation')).requests.at(-1);
+          assert.equal(stopped.status,'failed');
+        } else {
+          child.stdin.end(); await closed;
+        }
+        assert.equal((await browsers()).length,0,'Temporary Chromium still running after '+reason);
+      }
+      const registry=path.join(profile,'data/workers/macos');
+      assert.deepEqual((await fs.readdir(registry)).filter(name=>name.endsWith('.scope')),[]);
+      console.log('Verified retained managed preview, cancellation, app shutdown and empty Mac worker registry.');
+      return;
+    }
     await fs.writeFile(receipt,JSON.stringify({id:project.id,latest:managed.latest,count:managed.history.length,requests:(await api(base+'/conversation')).requests.length}));
     console.log('Passed native OMP writes, Select/Area/Arrow context, npm install, managed preview interaction, failed build and restore in '+actualVersion);
   }finally{

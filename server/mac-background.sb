@@ -1,0 +1,8 @@
+; Trusted project workers run without access to desktop windows or application opening.
+(version 1)
+(allow default)
+(deny mach-lookup
+  (global-name "com.apple.windowserver.active")
+  (global-name "com.apple.windowserver")
+  (global-name "com.apple.coreservices.launchservicesd")
+  (global-name "com.apple.lsd.open"))

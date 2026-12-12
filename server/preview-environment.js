@@ -44,6 +44,7 @@ async function previewEnvironment(runner) {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0',
+    BROWSER: 'none',
     CI: '1',
     FORCE_COLOR: '0'
   };

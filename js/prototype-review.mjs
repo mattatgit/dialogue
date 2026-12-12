@@ -1,4 +1,5 @@
 import { stageGeometry, rootClipPath, rectFromPoints, validRect, safeSelection, clamp, placeComment } from './review-model.mjs';
+import { canvasViewport, canvasGeometry, validViewport } from './design-viewport.mjs';
 import { readGrid, writeGrid } from './review-preferences.mjs';
 import { replyMarkdown } from './reply-markdown.mjs';
 
@@ -17,14 +18,27 @@ const annotationComposer = $('[data-annotation-form]'), annotationFeedback = $('
 const annotationSend = annotationComposer.querySelector('.composer-send');
 const annotationFigmaChip = $('[data-annotation-figma-chip]');
 const shape = $('[data-selection-rect]'), arrow = $('[data-selection-arrow]');
-const viewport = { width: 370, height: 722 };
+// The hosted legacy rail retains its original device. Local projects negotiate layout per revision.
+let viewport = localDesign ? canvasViewport(scroll.offsetWidth, scroll.offsetHeight) : { width: 370, height: 722 };
+let fixedViewport = null, pageLayout = false, cropComponent = true;
+export function availableCanvasViewport() {
+  // Outer bounds stay constant if zoom makes a non-overlay scrollbar appear.
+  return canvasViewport(scroll.offsetWidth, scroll.offsetHeight);
+}
+export function setDesignViewport(size, isWebsite) {
+  fixedViewport = validViewport(size) ? size : null;
+  pageLayout = isWebsite;
+  updateGeometry();
+}
 let viewScroll = { x: 0, y: 0 };
 let grid = readGrid(), origin = { x: 0, y: 0 }, rootRadius = {}, geometry, mode = 'test', tool = 'area';
 let active = null, requests = [], activity = null, historyWorkspaceId = null, anchor = null, drag = null, figmaUrl = null;
+let pendingSubmission = null, stopAfterReceipt = false, currentActor;
+window.DialogueAccountReady?.then(session => { currentActor = session?.user; });
 let toastTimer, hoverPending = false, annotationFigmaUrl = null;
 let viewedSnapshot = null, attachedFiles = [], submitting = false, addingFiles = false, followsLatest = true, toolChosen = false;
 const messageScroll = $('.conversation-messages');
-let channel = '', bridgeReady = false, probeId = 0, selectedProbe = 0;
+let channel = '', bridgeReady = false, probeId = 0, selectedProbe = 0, arrowProbe = null;
 let layoutFallbackTimer;
 let refreshTimer = null, activitySequence = 0, draftSelected = false, savingVersion = false, saveError = '';
 let saveConfirmed = false, saveConfirmationTimer = null;
@@ -33,6 +47,7 @@ function showCompletion(previous, current) {
   if (!previous?.some(request => request.id === current.id && request.status === 'running') ||
       current.status !== 'completed' || completionTransitions.has(current.id)) return;
   completionTransitions.add(current.id);
+  if (localDesign) dispatchEvent(new Event('dialogue:request-completed'));
   setTimeout(() => { completionTransitions.delete(current.id); renderHistory(); }, 1100);
 }
 
@@ -50,24 +65,28 @@ async function json(url) {
 function updateGeometry() {
   if (!active) return;
   const width = scroll.clientWidth, height = scroll.clientHeight;
-  const contentWidth = Math.max(width, 220), contentHeight = Math.max(height, 300);
-  // Keep the prototype at its Interact-mode position when either side rail
-  // opens, so the canvas narrows without moving the preview itself.
-  const canvasShift = localDesign ? 0 : Math.max(0, canvas.getBoundingClientRect().left - 8);
-  const layoutWidth = Math.max(contentWidth + canvasShift, 220);
-  plane.style.width = `${contentWidth}px`; plane.style.height = `${contentHeight}px`;
-  const baseGeometry = stageGeometry(layoutWidth, contentHeight, viewport, origin);
+  if (!width || !height) return;
   if (localDesign) {
-    const zoom = Number(document.body.dataset.zoom || 1);
-    const delta = baseGeometry.scale*(zoom-1);
-    baseGeometry.x -= viewport.width*delta/2;
-    baseGeometry.y -= viewport.height*delta/2;
-    baseGeometry.scale *= zoom;
+    const size = fixedViewport || anchor?.viewport || availableCanvasViewport();
+    if (size.width !== viewport.width || size.height !== viewport.height) {
+      origin = {x:0, y:0};
+      rootRadius = {};
+    }
+    viewport = size;
+    geometry = canvasGeometry(width, height, viewport, origin, Number(document.body.dataset.zoom || 1));
+    plane.style.width = geometry.planeWidth + 'px';
+    plane.style.height = geometry.planeHeight + 'px';
+  } else {
+    const canvasShift = Math.max(0, canvas.getBoundingClientRect().left - 8);
+    const contentWidth = Math.max(width, 220), contentHeight = Math.max(height, 300);
+    plane.style.width = contentWidth + 'px';
+    plane.style.height = contentHeight + 'px';
+    const base = stageGeometry(contentWidth + canvasShift, contentHeight, viewport, origin);
+    geometry = {...base, x: base.x - canvasShift, gridX: base.gridX - canvasShift};
   }
-  geometry = { ...baseGeometry, x: baseGeometry.x - canvasShift, gridX: baseGeometry.gridX - canvasShift };
   Object.assign(host.style, { width: `${viewport.width}px`, height: `${viewport.height}px`,
     left: `${geometry.x}px`, top: `${geometry.y}px`, transform: `scale(${geometry.scale})`,
-    clipPath: rootClipPath(viewport, origin, rootRadius) });
+    clipPath: cropComponent ? rootClipPath(viewport, origin, rootRadius) : 'none' });
 
   // Use the browser's *rendered* transform geometry for grid registration.
   // Safari can quantize a transformed iframe and its clip edge slightly
@@ -87,7 +106,7 @@ function updateGeometry() {
 
   const rootWidth = origin.width > 0 ? origin.width : viewport.width;
   const prototypeCenterX = geometry.gridX + rootWidth * geometry.scale / 2;
-  $('.review-tools').style.left = `${prototypeCenterX}px`;
+  $('.review-tools').style.left = localDesign ? '50%' : `${prototypeCenterX}px`;
   const overlay = $('.review-grid');
   overlay.hidden = !grid.enabled;
   overlay.style.setProperty('--grid-color', grid.color);
@@ -140,7 +159,8 @@ function positionComposer() {
   if (anchor.type === 'arrow') {
     // The gesture starts at the comment box and ends at the pointed-to target.
     const terminal = planePoint(anchor.start);
-    const terminalX = terminal.x - scroll.scrollLeft, terminalY = terminal.y - scroll.scrollTop;
+    const terminalX = terminal.x + scroll.offsetLeft - scroll.scrollLeft;
+    const terminalY = terminal.y + scroll.offsetTop - scroll.scrollTop;
     const fitsRight = terminalX + width <= canvas.clientWidth - 8;
     const fitsLeft = terminalX - width >= 8;
     const x = clamp(fitsRight || !fitsLeft ? terminalX : terminalX - width, 8, Math.max(8, canvas.clientWidth - width - 8));
@@ -176,10 +196,11 @@ function parseFigmaLink(value) {
     const url = new URL(value);
     if (url.protocol !== 'https:' || !['figma.com', 'www.figma.com'].includes(url.hostname)
       || url.username || url.password || url.port || url.hash) return null;
-    const match = /^\/(design|file)\/([a-zA-Z0-9]+)(?:\/([^/]+))?\/?$/.exec(url.pathname);
+    const match = /^\/(design|file|proto)\/([a-zA-Z0-9]+)(?:\/([^/]+))?\/?$/.exec(url.pathname);
     if (!match || (match[3] && /%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(match[3]))) return null;
     const ids = url.searchParams.getAll('node-id');
     if (ids.length > 1 || (ids.length && !/^\d+[:-]\d+$/.test(ids[0]))) return null;
+    if (match[1] === 'proto' && !ids.length) return null;
     return { url: url.href, label: decodeURIComponent(match[3] || 'Figma design') || 'Figma design' };
   } catch { return null; }
 }
@@ -194,7 +215,7 @@ function resetSendState(button = send) {
 }
 function updateComposerState() {
   if (composer.hidden) return;
-  const busy = requests.some(r => r.status === 'running');
+  const busy = !!pendingSubmission || requests.some(r => r.status === 'running');
   composer.dataset.state = feedback.value ? 'typing' : document.activeElement === feedback ? 'focused' : 'default';
   send.disabled = submitting || addingFiles || busy || !!viewedSnapshot || !active?.terminal || !feedback.value.trim();
   feedback.disabled = submitting || !!viewedSnapshot || !active?.terminal;
@@ -213,6 +234,15 @@ function openComment(value) {
   if (requests.some(request => request.status === 'running')) { toast('Wait for the current agent request to finish.'); return; }
   anchor = { ...structuredClone(value), baseRevisionId: active.head?.sha,
     viewport: { ...viewport }, scroll: { ...viewScroll }, uiOrigin: { x: origin.x, y: origin.y }, coordinateSpace: 'prototype-viewport-css-px' };
+  if (localDesign && anchor.type === 'arrow' && bridgeReady && inFrame(anchor.end)) {
+    const pending = { id: ++probeId, anchor };
+    pending.ready = new Promise(resolve => {
+      const timer = setTimeout(resolve, 200);
+      pending.finish = () => { clearTimeout(timer); resolve(); };
+    });
+    arrowProbe = pending;
+    sendBridge({ type: 'probe', action: 'arrow', x: anchor.end.x, y: anchor.end.y, requestId: arrowProbe.id });
+  }
   if (anchor.rect) anchor.normalizedRect = { x: anchor.rect.x / viewport.width, y: anchor.rect.y / viewport.height,
     width: anchor.rect.width / viewport.width, height: anchor.rect.height / viewport.height };
   $('[data-anchor-label]').textContent = { selection: 'Selection', area: 'Area', arrow: 'Arrow' }[anchor.type];
@@ -220,9 +250,11 @@ function openComment(value) {
   annotationComposer.hidden = false; drawAnchor(anchor); positionComposer(); annotationFeedback.focus(); updateComposerState();
 }
 function clearAnchor() {
+  arrowProbe?.finish();
+  arrowProbe = null;
   anchor = null; clearShapes(); annotationComposer.hidden = true; annotationFeedback.value = '';
   annotationFigmaUrl = null; annotationFigmaChip.hidden = true; $('[data-annotation-status]').hidden = false;
-  if (localDesign) dockComment(false);
+  if (localDesign) { dockComment(false); updateGeometry(); }
   delete annotationComposer.dataset.anchorType;
   annotationComposer.style.removeProperty('--arrow-terminal-x'); annotationComposer.style.removeProperty('--arrow-terminal-y');
   updateComposerState();
@@ -282,7 +314,7 @@ function scheduleRefresh() {
     refreshTimer = null;
     try { await refreshActivity(); } catch { /* Keep the visible status; try again while running. */ }
     scheduleRefresh();
-  }, 3000);
+  }, localDesign ? 400 : 3000);
 }
 function upsertRequest(request) {
   if (!request || request.workspaceId !== historyWorkspaceId || typeof request.id !== 'string') return;
@@ -306,11 +338,38 @@ async function refreshActivity() {
   if (historyWorkspaceId !== id || sequence !== activitySequence) return;
   if (!saved.draft || !Array.isArray(saved.edits) || !Array.isArray(saved.versions) || !Array.isArray(saved.requests))
     throw new Error('Invalid activity response.');
+  if (localDesign && pendingSubmission && saved.requests.some(r=>r.clientRequestId === pendingSubmission.id)) pendingSubmission = null;
+  if (localDesign && activity && patchLiveConversation(saved.requests)) {
+    activity = saved;
+    requests = saved.requests;
+    scheduleRefresh();
+    return;
+  }
   activity = saved;
   for (const request of saved.requests) showCompletion(requests, request);
   requests = saved.requests;
   renderHistory();
   scheduleRefresh();
+}
+// Polling transports observed events. Change only the current caption and answer
+// so the working avatar, keyboard focus and earlier messages remain in place.
+function patchLiveConversation(next) {
+  if (next.length !== requests.length) return false;
+  const stable = ({workingDetail, liveReply, ...record}) => record;
+  if (next.some((r,i) => JSON.stringify(stable(r)) !== JSON.stringify(stable(requests[i])))) return false;
+  for (const r of next) {
+    if (r.status !== 'running') continue;
+    const card = cards.querySelector('[data-message-reply="'+CSS.escape(r.id)+'"]');
+    if (!card) return false;
+    const caption = card.querySelector('[role=status]'), prose = card.querySelector('[data-live-reply]');
+    if (!caption || !prose) return false;
+    if (caption.textContent !== r.workingDetail) caption.textContent = r.workingDetail;
+    if (prose.textContent !== (r.liveReply || '')) {
+      prose.textContent = r.liveReply || '';
+      if (followsLatest) messageScroll.scrollTop = messageScroll.scrollHeight;
+    }
+  }
+  return true;
 }
 function renderHistory() {
   const oldTop = messageScroll.scrollTop;
@@ -318,7 +377,7 @@ function renderHistory() {
   const focusPreview = cards.contains(document.activeElement) ? document.activeElement?.dataset.previewId : null;
   const atBottom = messageScroll.scrollHeight - oldTop - messageScroll.clientHeight < 48;
   const initial = !cards.children.length;
-  const ordered = [...requests, ...(activity?.versions || []).map(v => ({ ...v, versionEvent: true }))].sort((a,b) => (Date.parse(a.createdAt)||0) - (Date.parse(b.createdAt)||0));
+  const ordered = [...requests, ...(pendingSubmission ? [pendingSubmission] : []), ...(activity?.versions || []).map(v => ({ ...v, versionEvent: true }))].sort((a,b) => (Date.parse(a.createdAt)||0) - (Date.parse(b.createdAt)||0));
   cards.innerHTML = ordered.map(request => {
     if (request.versionEvent) {
       const link = /^[a-f0-9]{40}$/.test(request.sha || '') ? `<button type="button" class="message-view-build" data-preview-id="${request.sha}" data-preview-label="${esc(request.label)}">View build<span aria-hidden="true"><img src="assets/conversation-build-arrow.svg" alt=""></span></button>` : '';
@@ -327,8 +386,9 @@ function renderHistory() {
     const name = request.actor?.name || 'Member';
     const label = { selection: 'Selection', area: 'Area', arrow: 'Arrow' }[request.anchor?.type] || 'Prompt';
     const initials = name.trim().split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase();
-    const files = (request.attachments || []).map((f,i) => `<a class="message-file" href="${localDesign ? designApi()+'/attachment/'+request.id+'/'+i : '/api/workspaces/'+historyWorkspaceId+'/requests/'+request.id+'/attachments/'+i}" download>${localDesign && /\.(?:png|jpe?g|webp)$/i.test(f.name)?'<img class="design-image" alt="" src="'+designApi()+'/image/'+request.id+'/'+i+'">':''}${esc(f.name)}</a>`).join('');
-    const figma = request.figmaUrl ? `<a class="message-file" href="${esc(request.figmaUrl)}" target="_blank" rel="noopener noreferrer"><img src="assets/conversation-figma.svg" alt="">${esc(parseFigmaLink(request.figmaUrl)?.label || 'Figma design')}</a>` : '';
+    const pendingFiles = request === pendingSubmission ? (request.files || []).map(f=>'<span class="message-file">'+esc(f.name)+'</span>').join('') : '';
+    const files = pendingFiles + (request.attachments || []).map((f,i) => `<a class="message-file" href="${localDesign ? designApi()+'/attachment/'+request.id+'/'+i : '/api/workspaces/'+historyWorkspaceId+'/requests/'+request.id+'/attachments/'+i}" download>${localDesign && /\.(?:png|jpe?g|webp)$/i.test(f.name)?'<img class="design-image" alt="" src="'+designApi()+'/image/'+request.id+'/'+i+'">':''}${esc(f.name)}</a>`).join('');
+    const figma = request.figmaUrl ? `<a class="message-file" href="${esc(request.figmaUrl)}" target="_blank" rel="noopener noreferrer"><img src="assets/conversation-figma.svg" alt="">${esc(request.figmaLabel || parseFigmaLink(request.figmaUrl)?.label || 'Figma design')}</a>` : '';
     const user = `<article class="conversation-message is-user" data-message-user="${esc(request.id)}"><header><span class="message-avatar" aria-hidden="true">${request.actor?.avatarUrl ? `<img class="message-user-photo" src="${esc(request.actor.avatarUrl)}" alt="">` : esc(initials)}</span><div><strong>${esc(name)}</strong> <time datetime="${esc(request.createdAt)}">${esc(formatTime(request.createdAt))}</time><div><span class="message-kind"${localDesign && label==='Prompt'?' hidden':''}>${label}</span></div></div></header><div class="message-body">${esc(request.displayFeedback || request.feedback)}</div>${figma}${files}</article>`;
     const busy = request.status === 'running';
     const snapshot = request.status === 'completed' && /^[a-f0-9]{40}$/.test(request.snapshotSha || '') ? request.snapshotSha : null;
@@ -337,7 +397,7 @@ function renderHistory() {
     const avatar = busy
       ? '<picture class="message-dialogue-avatar message-working-avatar" aria-hidden="true"><source media="(prefers-reduced-motion: reduce)" srcset="assets/history-wait-static.svg"><img src="assets/history-wait.svg" alt=""></picture>'
       : '<img class="message-dialogue-avatar" src="assets/conversation-dialogue.svg" alt="">';
-    const answer = `<article class="conversation-message is-dialogue ${busy ? 'is-working' : ''}" data-message-reply="${esc(request.id)}" aria-busy="${busy}"><header>${avatar}<div><strong>Dialogue</strong> <time datetime="${esc(request.finishedAt || request.createdAt)}">${esc(formatTime(request.finishedAt || request.createdAt))}</time><div>${build}</div></div></header><div class="message-body ${request.status === 'failed' ? 'activity-error' : ''}">${busy ? `<span role="status">${esc(reply)}</span>` : replyMarkdown(reply)}</div>${request.replyTruncated ? '<p class="message-limit">Reply exceeded the display limit; ask for a shorter response or continue the discussion.</p>' : ''}</article>`;
+    const answer = `<article class="conversation-message is-dialogue ${busy ? 'is-working' : ''}" data-message-reply="${esc(request.id)}" aria-busy="${busy}"><header>${avatar}<div><strong>Dialogue</strong> <time datetime="${esc(request.finishedAt || request.createdAt)}">${esc(formatTime(request.finishedAt || request.createdAt))}</time><div>${build}</div></div></header><div class="message-body ${request.status === 'failed' ? 'activity-error' : ''}">${busy ? `<span role="status">${esc(reply)}</span><span data-live-reply>${esc(request.liveReply || '')}</span>` : replyMarkdown(reply)}</div>${request.replyTruncated ? '<p class="message-limit">Reply exceeded the display limit; ask for a shorter response or continue the discussion.</p>' : ''}</article>`;
     return user + answer;
   }).join('');
   // Progress updates must not restart the existing SVG animation.
@@ -465,6 +525,8 @@ addEventListener('dialogue:change', event => {
 });
 addEventListener('dialogue:channel', event => {
   channel = event.detail;
+  arrowProbe?.finish();
+  arrowProbe = null;
   if (localDesign) {
     clearTimeout(layoutFallbackTimer);
     loadState.hidden = true;
@@ -510,18 +572,36 @@ addEventListener('message', event => {
     || event.origin !== new URL(frame.src).origin || m?.scope !== 'dialogue-review' || m.channel !== channel) return;
   if (frame.dataset.managed === 'true') return;
   if (m.type === 'layout' && validRect(m.origin) && m.origin.width > 0 && m.origin.height > 0) {
+    if (localDesign && (m.viewport?.width !== viewport.width || m.viewport?.height !== viewport.height)) return;
     bridgeReady = true;
     $('button[data-tool="selection"]').disabled = !!viewedSnapshot || !active?.terminal;
     if (!toolChosen && !viewedSnapshot && active?.terminal) setTool('selection');
     viewScroll = { x: clamp(m.scroll?.x, 0, 100000), y: clamp(m.scroll?.y, 0, 100000) };
     origin = { x: clamp(m.origin.x, -viewport.width, viewport.width), y: clamp(m.origin.y, -viewport.height, viewport.height),
       width: clamp(m.origin.width, 0, viewport.width * 4), height: clamp(m.origin.height, 0, viewport.height * 4) };
+    if (localDesign) {
+      // A website, a scrolling document or a fixed artboard owns its whole viewport.
+      // Measure isolated components separately to centre them without moving their DOM.
+      const contained = origin.x >= 0 && origin.y >= 0 &&
+        origin.x + origin.width <= viewport.width + 0.5 && origin.y + origin.height <= viewport.height + 0.5;
+      const component = !fixedViewport && !pageLayout && m.isolatedComponent && contained;
+      if (!component) origin = {x:0, y:0, ...viewport};
+      cropComponent = component && !m.hasShadow;
+    }
     rootRadius = m.radius && typeof m.radius === 'object' ? m.radius : {};
     updateGeometry();
     if (localDesign) {
       clearTimeout(layoutFallbackTimer);
       host.removeAttribute('data-awaiting-layout');
       loadState.hidden = true;
+    }
+  } else if (m.type === 'selection' && m.action === 'arrow' && anchor && arrowProbe?.anchor === anchor && m.requestId === arrowProbe.id) {
+    arrowProbe.finish();
+    arrowProbe = null;
+    const target = safeSelection(m.selection);
+    if (target && target.scroll.x === anchor.scroll.x && target.scroll.y === anchor.scroll.y) {
+      const { x, y, width, height } = target.rect;
+      anchor.target = { selector: target.selector, tag: target.tag, text: target.text, rect: { x, y, width, height } };
     }
   } else if (m.type === 'selection' && mode === 'comment' && tool === 'selection' && !anchor) {
     const selection = safeSelection(m.selection);
@@ -540,26 +620,40 @@ $('[data-save-version]').addEventListener('click', () => saveVersion());
 feedback.addEventListener('focus', updateComposerState);
 feedback.addEventListener('blur', updateComposerState);
 feedback.addEventListener('input', () => { updateComposerState(); positionComposer(); });
-feedback.addEventListener('paste', event => {
-  if (figmaUrl) return;
-  const pasted = event.clipboardData?.getData('text/plain');
-  if (!pasted) return;
-  for (const match of pasted.matchAll(/https:\/\/(?:www\.)?figma\.com\/[^\s<>"']+/gi)) {
-    const candidate = match[0].replace(/[.,!?;:)\]}]+$/, '');
-    const parsed = parseFigmaLink(candidate);
-    if (!parsed) continue;
-    event.preventDefault();
-    feedback.setRangeText(pasted.slice(0, match.index) + pasted.slice(match.index + candidate.length),
-      feedback.selectionStart, feedback.selectionEnd, 'end');
+function attachPastedDesign(input, pasted, annotated) {
+  const match = /https?:\/\/(?:www\.)?figma\.com\/[^\s<>"']+/i.exec(pasted);
+  if (!match) return false;
+  const candidate = match[0].replace(/[.,!?;:)\]}]+$/, '');
+  const parsed = parseFigmaLink(candidate);
+  if (!parsed) { toast('Use a Figma design link or copy a link to the selected frame.'); return 'invalid'; }
+  input.setRangeText(pasted.slice(0,match.index) + pasted.slice(match.index + candidate.length),
+    input.selectionStart, input.selectionEnd, 'end');
+  if (annotated) {
+    annotationFigmaUrl = parsed.url;
+    $('[data-annotation-figma-label]').textContent = parsed.label;
+    annotationFigmaChip.hidden = false;
+    $('[data-annotation-status]').hidden = true;
+  } else {
     figmaUrl = parsed.url;
     figmaLabel.textContent = parsed.label;
     figmaChip.hidden = false;
     $('[data-composer-status]').hidden = true;
-    updateComposerState();
-    positionComposer();
-    break;
   }
+  updateComposerState();
+  positionComposer();
+  return true;
+}
+feedback.addEventListener('paste', event => {
+  if (!figmaUrl && attachPastedDesign(feedback,event.clipboardData?.getData('text/plain') || '',false))
+    event.preventDefault();
 });
+export function loadDesignPrompt(prompt) {
+  feedback.value = '';
+  const result = attachPastedDesign(feedback,prompt,false);
+  if (!result || result === 'invalid') feedback.value = prompt;
+  feedback.dispatchEvent(new Event('input'));
+  return result !== 'invalid' && Boolean(feedback.value.trim());
+}
 $('[data-comment-figma-remove]').addEventListener('click', () => {
   clearFigmaLink();
   feedback.focus();
@@ -582,11 +676,27 @@ for (const [form, input, button] of [[composer, feedback, send], [annotationComp
 }
 async function submitMessage(event, form, input, button) {
   event.preventDefault();
-  if (!input.value.trim() || button.disabled || !active?.terminal || viewedSnapshot) return;
+  if (submitting || !input.value.trim() || button.disabled || !active?.terminal || viewedSnapshot) return;
   const annotated = form === annotationComposer;
+  if (annotated && arrowProbe) {
+    const pending = arrowProbe;
+    submitting = true;
+    await pending.ready;
+    submitting = false;
+    if (pending.anchor !== anchor) return;
+  }
   const design = annotated ? annotationFigmaUrl : figmaUrl;
-  const body = { feedback: input.value, ...(annotated && anchor ? { anchor } : {}), ...(design ? { figmaUrl: design } : {}), attachments: annotated ? [] : attachedFiles };
+  const available = annotated && !fixedViewport && anchor ? anchor.viewport : availableCanvasViewport();
+  const body = { feedback: input.value, ...(localDesign ? {canvasViewport: available} : {}), ...(annotated && anchor ? { anchor } : {}), ...(design ? { figmaUrl: design } : {}), attachments: annotated ? [] : attachedFiles };
+  if (submitting) return;
   submitting = true; followsLatest = true;
+  if (localDesign) {
+    stopAfterReceipt = false;
+    body.clientRequestId = crypto.randomUUID();
+    pendingSubmission = {id:body.clientRequestId, status:'running', feedback:body.feedback, files:body.attachments,
+      figmaUrl:body.figmaUrl, anchor:body.anchor, actor:currentActor, createdAt:new Date().toISOString(), workingDetail:'Sending…'};
+    renderHistory();
+  }
   updateComposerState();
   try {
     const response = await fetch(localDesign ? designApi()+'/requests' : `/api/workspaces/${active.id}/requests`, {
@@ -595,28 +705,21 @@ async function submitMessage(event, form, input, button) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'The request could not be sent.');
+    pendingSubmission = null;
     upsertRequest(data.request);
+    if (stopAfterReceipt) await stopRequest(data.request.id);
     if (annotated) clearAnchor();
     else { feedback.value = ''; clearFigmaLink(); attachedFiles = []; renderFiles(); }
     messageScroll.scrollTop = messageScroll.scrollHeight;
   } catch (error) { toast(error.message); }
-  finally { submitting = false; updateComposerState(); }
+  finally { if (stopAfterReceipt) { stopAfterReceipt = false; $('[data-stop-request]').disabled = false; } const pending = pendingSubmission; pendingSubmission = null; submitting = false; if (pending) renderHistory(); updateComposerState(); }
 }
 annotationFeedback.addEventListener('focus', updateComposerState);
 annotationFeedback.addEventListener('blur', updateComposerState);
 annotationFeedback.addEventListener('input', updateComposerState);
 annotationFeedback.addEventListener('paste', event => {
-  if (annotationFigmaUrl) return;
-  const pasted = event.clipboardData?.getData('text/plain');
-  if (!pasted) return;
-  for (const match of pasted.matchAll(/https:\/\/(?:www\.)?figma\.com\/[^\s<>"']+/gi)) {
-    const candidate = match[0].replace(/[.,!?;:)\]}]+$/, ''), parsed = parseFigmaLink(candidate);
-    if (!parsed) continue;
+  if (!annotationFigmaUrl && attachPastedDesign(annotationFeedback,event.clipboardData?.getData('text/plain') || '',true))
     event.preventDefault();
-    annotationFeedback.setRangeText(pasted.slice(0, match.index) + pasted.slice(match.index + candidate.length), annotationFeedback.selectionStart, annotationFeedback.selectionEnd, 'end');
-    annotationFigmaUrl = parsed.url; $('[data-annotation-figma-label]').textContent = parsed.label;
-    annotationFigmaChip.hidden = false; $('[data-annotation-status]').hidden = true; updateComposerState(); break;
-  }
 });
 $('[data-annotation-figma-remove]').addEventListener('click', () => {
   annotationFigmaUrl = null; annotationFigmaChip.hidden = true; $('[data-annotation-status]').hidden = false;
@@ -649,7 +752,10 @@ hit.addEventListener('pointerdown', event => {
 });
 hit.addEventListener('pointerup', event => {
   if (!drag) return;
-  const saved = drag; drag = null; hit.releasePointerCapture(event.pointerId);
+  const saved = drag;
+  drag = null; hit.releasePointerCapture(event.pointerId);
+  const point = framePoint(event);
+  saved.end = tool === 'arrow' ? point : { x: clamp(point.x, 0, viewport.width), y: clamp(point.y, 0, viewport.height) };
   const r = rectFromPoints(saved.start, saved.end);
   if (Math.hypot(r.width, r.height) < 5) { clearShapes(); return; }
   openComment(tool === 'arrow' ? { type: tool, start: saved.start, end: saved.end } : { type: tool, rect: r });
@@ -683,7 +789,7 @@ $('[data-return-current]').addEventListener('click', async () => {
   } catch (error) { toast(error.message); }
 });
 scroll.addEventListener('scroll', positionComposer);
-new ResizeObserver(updateGeometry).observe(canvas);
+new ResizeObserver(updateGeometry).observe(localDesign ? scroll : canvas);
 if (localDesign) new ResizeObserver(() => {
   if (anchor && !annotationComposer.hidden) positionComposer();
 }).observe(annotationComposer);
@@ -777,14 +883,25 @@ $('[data-confirm-figma]').addEventListener('click', () => {
 });
 $('#figma-link').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); $('[data-confirm-figma]').click(); } });
 document.addEventListener('click', event => { if (!composer.contains(event.target)) closeMenus(); });
+async function stopRequest(requestId) {
+  const url = localDesign ? designApi()+'/stop?request='+encodeURIComponent(requestId) : '/api/workspaces/'+historyWorkspaceId+'/requests/stop';
+  const response = await fetch(url, {method:'POST'});
+  if (!response.ok) throw new Error((await response.json()).error || 'Could not stop the request.');
+  await refreshActivity();
+}
 $('[data-stop-request]').addEventListener('click', async event => {
-  event.target.disabled = true;
+  const target = event.currentTarget;
+  if (pendingSubmission) {
+    stopAfterReceipt = true;
+    target.disabled = true;
+    return;
+  }
+  target.disabled = true;
   try {
-    const response = await fetch(localDesign ? designApi()+'/stop' : `/api/workspaces/${historyWorkspaceId}/requests/stop`, { method: 'POST' });
-    if (!response.ok) throw new Error((await response.json()).error || 'Could not stop the request.');
-    await refreshActivity();
+    const running = requests.find(r => r.status === 'running');
+    if (running) await stopRequest(running.id);
   } catch (error) { toast(error.message); }
-  finally { event.target.disabled = false; }
+  finally { target.disabled = false; }
 });
 messageScroll.addEventListener('scroll', () => {
   followsLatest = messageScroll.scrollHeight - messageScroll.scrollTop - messageScroll.clientHeight < 48;

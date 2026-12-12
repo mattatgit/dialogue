@@ -169,10 +169,44 @@ test(
     const get = async () => (await s.call(base)).project;
     const first = (await get()).latest;
     assert.ok(first);
+    const canvasSize = () => evaluate("(()=>{const s=document.querySelector('.review-scroll');return [s.offsetWidth,s.offsetHeight]})()");
+    const frameSize = () => evaluate("(()=>{const f=document.querySelector('[data-review-frame]');return [f.offsetWidth,f.offsetHeight]})()");
+    const sizeAtSubmit = await canvasSize();
+    assert.deepEqual(await frameSize(), sizeAtSubmit);
+    const image = await fetch(s.origin + base + '/thumbnail/' + first, {headers:s.owner.headers});
+    const png = Buffer.from(await image.arrayBuffer());
+    assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)], sizeAtSubmit);
+    for (const z of [.5, 1.5, 1]) {
+      await evaluate("(()=>{const s=document.querySelector('[aria-label=\"Preview zoom\"]');s.value='"+z+"';s.dispatchEvent(new Event('change'))})()");
+      assert.deepEqual(await frameSize(), sizeAtSubmit);
+      const displayed = await evaluate("document.querySelector('[data-review-frame]').getBoundingClientRect().width");
+      assert.ok(Math.abs(displayed - sizeAtSubmit[0]*z) < 1);
+    }
     await click('[data-mode-button=test]');
     assert.equal(await visible('.review-tools'), false);
     await click('[data-mode-button=comment]');
     await wait(() => visible('[data-tool=area]'), 'Build tools');
+    await click('[data-tool=arrow]');
+    await evaluate("(()=>{const z=document.querySelector('[aria-label=\"Preview zoom\"]');z.value='0.75';z.dispatchEvent(new Event('change'))})()");
+    // The fixture's heading occupies y=60–100 CSS px. Resolve the pointer
+    // in the canvas, then assert it came back as a CSS-pixel annotation.
+    const arrowPoint=await evaluate(`(()=>{const f=document.querySelector('[data-review-frame]'),r=f.getBoundingClientRect();const scale=r.width/f.offsetWidth;return {x:r.x+60*scale,y:r.y+80*scale}})()`);
+    await c.call('Input.dispatchMouseEvent',{type:'mousePressed',x:arrowPoint.x+70,y:arrowPoint.y+35,button:'left',buttons:1,clickCount:1});
+    await c.call('Input.dispatchMouseEvent',{type:'mouseReleased',...arrowPoint,button:'left',buttons:0,clickCount:1});
+    await wait(() => visible('[data-annotation-form]'), 'attached Arrow comment');
+    await evaluate(`(()=>{const send=window.fetch;window.fetch=(url,options)=>{if(String(url).endsWith('/requests') && options?.method==='POST'){window.arrowCheck=JSON.parse(options.body).anchor;return Promise.resolve(new Response('{}',{status:400}));}return send(url,options)};window.restoreArrowFetch=()=>window.fetch=send;})()`);
+    await set('#annotation-comment', 'Change this to have the title Mariusz');
+    await click('[data-annotation-form] .composer-send');
+    await wait(() => evaluate('!!window.arrowCheck'), 'captured Arrow payload');
+    const arrow = await evaluate('window.arrowCheck');
+    assert.equal(arrow.type,'arrow');
+    assert.equal(arrow.target?.tag,'h1',JSON.stringify(arrow));
+    assert.equal(arrow.target?.text, 'First study');
+    assert.ok(Math.abs(arrow.end.x-60)<1 && Math.abs(arrow.end.y-80)<1,JSON.stringify(arrow.end));
+    assert.notDeepEqual(arrow.start,arrow.end,'pointer release sets the tip even without a final move');
+    await evaluate('window.restoreArrowFetch()');
+    await evaluate("(()=>{const z=document.querySelector('[aria-label=\"Preview zoom\"]');z.value='1';z.dispatchEvent(new Event('change'))})()");
+
     await click('[data-tool=area]');
     const rect = await evaluate(
       '(()=>{const r=document.querySelector("[data-prototype-frame]").getBoundingClientRect();return {x:r.x+40,y:r.y+70};})()'
@@ -235,6 +269,17 @@ test(
     await click('[data-confirm-figma]');
     assert.ok(await visible('[data-comment-figma-chip]'));
     await click('[data-comment-figma-remove]');
+    async function pasteDesign(text) {
+      await evaluate('(()=>{const d=new DataTransfer();d.setData("text/plain",'+JSON.stringify(text)+');document.querySelector("#review-comment").dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:d}));})()');
+    }
+    await pasteDesign('https://www.figma.com/design/Test123/Modal?node-id=invalid');
+    assert.equal(await visible('[data-comment-figma-chip]'),false);
+    assert.match(await evaluate('document.querySelector(".review-toast").textContent'),/Figma/);
+    await pasteDesign('Use https://www.figma.com/proto/Test123/Modal?node-id=1-2 here');
+    assert.ok(await visible('[data-comment-figma-chip]'));
+    assert.equal(await evaluate('document.querySelector("#review-comment").value'),'Use  here');
+    await click('[data-comment-figma-remove]');
+    await set('#review-comment','');
     const file = path.join(s.root, 'reference.png');
     await c.screenshot(file);
     const doc = await c.call('DOM.getDocument');

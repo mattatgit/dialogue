@@ -199,6 +199,49 @@ test('targeted Figma frame data is staged outside the checkout and read by the c
   }
 });
 
+test('local Figma references supply the selected node and PNG to OMP and reopen without a credential', async () => {
+  const png = Buffer.from([137,80,78,71,13,10,26,10,0]);
+  let nodeType = 'FRAME';
+  const reads = [], renders = [];
+  const ctx = await fixture('change', {
+    token:'device-only-token',
+    reader: async (url, options) => {
+      reads.push(options.token);
+      const reference=require('../server/figma').parseFigmaUrl(url);
+      return { reference, data:{nodes:{'10:24':{document:{id:'10:24',type:nodeType,name:'Design '+nodeType,
+        absoluteBoundingBox:{width:2560,height:900},children:[{type:'TEXT',characters:'Choose a project'}]}}}} };
+    },
+    exporter: async (...args) => { renders.push(args);return {bytes:png,contentType:'image/png'}; }
+  });
+  try {
+    ctx.manager.localFigmaOwner='one';
+    ctx.manager.renderFigma=true;
+    const input={feedback:'Use the linked design',figmaUrl:'https://www.figma.com/proto/AbC123/Preview?node-id=10-24&t=temporary'};
+    await assert.rejects(ctx.manager.start(ctx.workspace,ctx.repo,input,{id:'two',name:'Guest'}),{status:403});
+    assert.equal(reads.length,0);
+    for (const type of ['FRAME','SECTION','COMPONENT']) {
+      nodeType=type;
+      const accepted=await ctx.manager.start(ctx.workspace,ctx.repo,input,{id:'one',name:'Owner'});
+      await ctx.manager.active.get(ctx.workspace.id).done;
+      const call=JSON.parse(await fsp.readFile(ctx.callLog,'utf8'));
+      assert.equal(call.design.data.nodes['10:24'].document.type,type);
+      const image=call.args.find(arg=>arg.startsWith('@') && arg.endsWith('/figma-reference.png'));
+      assert.ok(image && !image.startsWith('@'+ctx.workspace.dir+'/'));
+      assert.deepEqual(await fsp.readFile(image.slice(1)),png);
+      assert.equal(call.figmaTokenVisible,false);
+      assert.ok(!JSON.stringify(call).includes('device-only-token'));
+      const reopen=new WorkspaceRequests({...ctx.options,figmaToken:undefined});
+      await reopen.load();
+      const record=(await reopen.conversationRecords(ctx.workspace.id)).find(r=>r.id===accepted.id);
+      assert.equal(record.figmaUrl,'https://www.figma.com/design/AbC123?node-id=10-24');
+      assert.equal(record.figmaLabel,'Design '+type);
+      assert.ok(!JSON.stringify(record).includes('device-only-token'));
+    }
+    assert.deepEqual(reads,Array(3).fill('device-only-token'));
+    assert.deepEqual(renders,Array(3).fill(['AbC123','10:24','png',0.5,{token:'device-only-token'}]));
+  } finally {await ctx.manager.shutdown();await ctx.cleanup();}
+});
+
 test('shallow Figma file outline can inspect full selected frames only while the request is active', async () => {
   const outline = { name: 'Website', document: { id: '0:0', children: [
     { id: '0:1', name: 'Page', children: [{ id: '10:24', name: 'Card frame' }] }
@@ -491,4 +534,27 @@ test('snapshot attribution waits for the worker scope to stop all descendants', 
     const record = ctx.manager.list(ctx.workspace.id)[0]; assert.equal(record.status, 'completed');
     assert.equal(sh(ctx.workspace.dir, 'show', record.snapshotSha + ':last-descendant.txt'), 'final descendant write');
   } finally { release?.(); await ctx.manager.shutdown(); await ctx.cleanup(); }
+});
+
+test('a local Figma request is acknowledged and can stop during retrieval before an agent starts', async () => {
+  let reading;
+  const started = new Promise(resolve => { reading = resolve; });
+  const ctx = await fixture('change', {token:'synthetic', reader: async (_url, {signal}) => {
+    reading();
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once:true}));
+  }});
+  try {
+    const request = await ctx.manager.start(ctx.workspace,ctx.repo, {
+      feedback:'Discuss the design', intent:'discuss', figmaUrl:'https://www.figma.com/design/Fixture/Study?node-id=1-2'
+    },null,{canvasViewport:{width:960,height:640}});
+    await started;
+    assert.equal((await ctx.manager.conversationRecords(ctx.workspace.id))[0].workingDetail,'Reading Figma…');
+    await ctx.manager.stop(ctx.workspace.id,'Unexpected stale stop','different-request');
+    assert.ok(ctx.manager.active.has(ctx.workspace.id));
+    await ctx.manager.stop(ctx.workspace.id,'Stopped by the project owner.',request.id);
+    const result = ctx.manager.list(ctx.workspace.id)[0];
+    assert.equal(result.status,'failed');
+    assert.equal(result.error,'Stopped by the project owner.');
+    assert.equal(result.snapshotSha,undefined);
+  } finally { await ctx.cleanup(); }
 });

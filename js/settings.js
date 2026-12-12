@@ -311,6 +311,15 @@ async function init() {
       $('#members .section-manager').hidden=true;
       $('#account-title').textContent='Account and authentication';
     }
+    if (window.dialogueAppVersion) {
+      const status=make('small',{className:'design-field-note',role:'status'});
+      const render=()=>{status.textContent=window.dialogueFigma || 'Connect to read design links';};
+      window.addEventListener('dialogue:figma',render);render();
+      const row=make('div',{className:'settings-row-card'},
+        make('img',{src:'/assets/figma-icon.svg',alt:'',width:20,height:20}),status,
+        make('a',{className:'settings-text-button',href:'dialogue-app://figma',textContent:'Manage token'}));
+      $('#members').before(make('section',{className:'settings-section',id:'figma'},make('h2',{textContent:'Figma'}),row));
+    }
     const updateRow=window.dialogueAppVersion ? (await import('./mac-update.mjs')).updateRow(make) : make('div',{className:'settings-row-card'},make('span',{textContent:'Dialogue '+version+' is installed'}),make('button',{type:'button',disabled:true,textContent:'Update unavailable'}));
     const section=make('section',{className:'settings-section',id:'app'},make('h2',{textContent:'App'}),updateRow);
     $('#members').before(section);

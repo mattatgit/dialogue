@@ -34,7 +34,7 @@ function workerConfig(env = process.env, platform = process.platform) {
   const mode = env.DIALOGUE_WORKER_MODE || (production ? 'isolated' : 'direct');
   if (!['direct', 'isolated', 'macos-trusted'].includes(mode) || (production && mode !== 'isolated')) throw new WorkerError('Production requires isolated workers.', 500);
   if (mode === 'isolated' && platform !== 'linux') throw new WorkerError('Isolated workers require Linux namespaces and systemd.', 500);
-  const config = { isolated: mode === 'isolated',
+  const config = { backgroundProjectWorkers: mode === 'macos-trusted' && env.DIALOGUE_LOCAL_V2 === '1', isolated: mode === 'isolated',
     macSources: mode === 'macos-trusted' ? require('./macos-workers.js').trustedSources(env, platform) : null,
     budget: integer(env.DIALOGUE_WORKER_BUDGET_MB, 2048, 1280, 16384, 'worker memory budget'),
     sliceMiB: integer(env.DIALOGUE_WORKER_SLICE_MB, 2304, 1536, 16640, 'worker slice ceiling'),
@@ -314,7 +314,10 @@ class Workers {
         await fsp.writeFile(filterPath, noListenFilter(), { mode: 0o400 }); filterFd = fs.openSync(filterPath, 'r');
       }
       if (this.stopping || !this.ready || policy.signal?.aborted) throw new WorkerError('The worker request was cancelled.');
-      child = this.mac ? this.mac.spawn(bin, args, options, unit) : this.spawnProcess(planned.bin, planned.args, { ...options, ...(filterFd !== undefined ? { stdio: [...(Array.isArray(options.stdio) ? options.stdio.slice(0,3) : Array(3).fill(options.stdio || 'pipe')), filterFd] } : {}), detached: true, ...(this.isolated ? { env: this.supervisorEnv() } : {}) });
+      // Project commands and their children may use the compiler and network, but
+      // have no reason to present windows. User-initiated sign-in runs as a provider job.
+      const background = this.config.backgroundProjectWorkers && ['agent','install','preview'].includes(kind);
+      child = this.mac ? this.mac.spawn(bin, args, options, unit, background) : this.spawnProcess(planned.bin, planned.args, { ...options, ...(filterFd !== undefined ? { stdio: [...(Array.isArray(options.stdio) ? options.stdio.slice(0,3) : Array(3).fill(options.stdio || 'pipe')), filterFd] } : {}), detached: true, ...(this.isolated ? { env: this.supervisorEnv() } : {}) });
       if (filterFd !== undefined) { fs.closeSync(filterFd); filterFd = undefined; fsp.rm(path.dirname(filterPath), { recursive: true, force: true }).catch(() => {}); }
       this.children.add(child);
       child.workerKind = kind;
@@ -401,6 +404,7 @@ class Workers {
         child.workerUnit = unit;
       }
       const abort = () => { child.workerReason ||= 'cancelled'; killWorker(child, 'SIGKILL'); }; policy.signal?.addEventListener('abort', abort, { once: true });
+      if (policy.signal?.aborted) abort();
       child.once('close', () => policy.signal?.removeEventListener('abort', abort));
       return child;
     } catch (error) { if (filterFd !== undefined) fs.closeSync(filterFd); if (filterPath) await fsp.rm(path.dirname(filterPath), { recursive: true, force:true }); release(); throw error; }

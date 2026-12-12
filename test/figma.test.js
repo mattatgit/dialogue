@@ -58,6 +58,9 @@ test('missing token, rejected permissions, missing nodes and rate limits return 
     (error) => error.status === 503 && /FIGMA_ACCESS_TOKEN/.test(error.message));
   assert.equal(calls, 0);
   await assert.rejects(readFigma(fileUrl, {
+    token, fetchImpl: async () => new Response('private response', { status: 401 })
+  }), error => error.status === 401 && /expired or revoked/.test(error.message) && !error.message.includes('private response'));
+  await assert.rejects(readFigma(fileUrl, {
     token, fetchImpl: async () => new Response('private raw response', { status: 403 })
   }), (error) => error.status === 403 && !error.message.includes('private raw response'));
   await assert.rejects(readFigma(nodeUrl, {

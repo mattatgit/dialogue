@@ -206,10 +206,10 @@ def build(args):
             if not root or not str(root).startswith("/private/tmp/"): raise ValueError("Choose a disposable acceptance root in /private/tmp")
             info["DialogueAcceptanceRoot"]=str(root)
         (contents/"Info.plist").write_bytes(plistlib.dumps(info))
-        sources=[ROOT/"mac/main.swift",ROOT/"mac/Updater.swift"]
+        sources=[ROOT/"mac/main.swift",ROOT/"mac/Updater.swift",ROOT/"mac/WorkspaceSessionStore.swift"]
         flags=[]
         if pilot:
-            sources.extend([ROOT/"mac/WorkspaceSignIn.swift", ROOT/"mac/WorkspaceSessionStore.swift"])
+            sources.append(ROOT/"mac/WorkspaceSignIn.swift")
             flags=["-D","DIALOGUE_WORKSPACE_PILOT"]
             if args.workspace_loopback:
                 sources.append(ROOT/"mac/WorkspaceLoopback.swift")

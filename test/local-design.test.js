@@ -29,6 +29,14 @@ test(
       attachments: [{ name: 'reference.png', data: Buffer.from('synthetic-image').toString('base64') }]
     });
     assert.equal(first.status, 'completed', JSON.stringify(first));
+    // A pasted file link uses the encoded workspace ID for follow-up reads.
+    // Even after completion the generated URL must reach the scoped Figma handler.
+    const inspectPath = '/api/workspaces/' + encodeURIComponent(p.id + '/main') + '/requests/' + first.id + '/figma';
+    for (const suffix of ['', '/export']) {
+      const response = await fetch(s.origin + inspectPath + suffix + '?access=expired-test-key');
+      assert.equal(response.status, 404);
+      assert.equal((await response.json()).error, 'Figma access is not available for this request.');
+    }
     let project = (await s.call(base)).project;
     assert.equal(project.history[0]?.state, 'verified', JSON.stringify(project.history));
     assert.equal(project.type, 'Prototype');
@@ -51,7 +59,10 @@ test(
     project = (await s.call(base)).project;
     const two = project.latest;
     assert.notEqual(one, two);
-    await edit(base, { feedback: 'Introduce a failed build' });
+    const broken = await edit(base, { feedback: 'Introduce a failed build' });
+    assert.equal(broken.status, 'failed');
+    assert.equal(broken.reply, null);
+    assert.match(broken.error, /draft was saved/i);
     project = (await s.call(base)).project;
     assert.equal(project.latest, two);
     assert.equal(project.history.at(-1).state, 'failed');

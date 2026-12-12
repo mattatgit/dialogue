@@ -31,7 +31,7 @@ function parseFigmaUrl(input) {
     throw new FigmaError(400, 'Only HTTPS figma.com design and file URLs are supported.');
   }
 
-  const match = /^\/(design|file)\/([a-zA-Z0-9]+)(?:\/([^/]+))?\/?$/.exec(url.pathname);
+  const match = /^\/(design|file|proto)\/([a-zA-Z0-9]+)(?:\/([^/]+))?\/?$/.exec(url.pathname);
   if (!match || (match[3] && /%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(match[3]))) {
     throw new FigmaError(400, 'Provide a Figma design or file URL with a valid file key.');
   }
@@ -42,8 +42,9 @@ function parseFigmaUrl(input) {
   }
 
   const nodeId = ids.length ? ids[0].replace('-', ':') : null;
+  if (match[1] === 'proto' && !nodeId) throw new FigmaError(400, 'Copy a link to a particular Figma frame.');
   const fileKey = match[2];
-  const canonical = new URL(`https://www.figma.com/${match[1]}/${fileKey}`);
+  const canonical = new URL(`https://www.figma.com/${match[1] === 'proto' ? 'design' : match[1]}/${fileKey}`);
   if (nodeId) canonical.searchParams.set('node-id', nodeId.replace(':', '-'));
   return { url: canonical.href, fileKey, nodeId };
 }
@@ -53,8 +54,9 @@ function restError(response) {
     case 400:
       return new FigmaError(400, 'Figma rejected the file or node request.');
     case 401:
+      return new FigmaError(401, 'Figma rejected this token. Replace the expired or revoked token in Dialogue Settings on Mac, or update FIGMA_ACCESS_TOKEN for a development server.');
     case 403:
-      return new FigmaError(response.status, 'Figma access was denied. Check FIGMA_ACCESS_TOKEN and file permissions.');
+      return new FigmaError(response.status, 'Figma denied access. Check that your Figma account can open this file and that your token has file_content:read access. Replace an expired token in Settings.');
     case 404:
       return new FigmaError(404, 'Figma could not find this file or node, or access is restricted.');
     case 429: {
@@ -104,7 +106,12 @@ async function readBoundedJson(response) {
   }
 }
 
-async function readFigma(input, { token, fetchImpl = globalThis.fetch } = {}) {
+function requestSignal(signal) {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
+}
+
+async function readFigma(input, { token, signal, fetchImpl = globalThis.fetch } = {}) {
   const reference = parseFigmaUrl(input);
   if (typeof token !== 'string' || !token.trim()) {
     throw new FigmaError(503, 'Set FIGMA_ACCESS_TOKEN in the local Dialogue .env or server environment to read Figma designs.');
@@ -123,12 +130,12 @@ async function readFigma(input, { token, fetchImpl = globalThis.fetch } = {}) {
     response = await fetchImpl(endpoint.href, {
       method: 'GET',
       headers: { 'X-Figma-Token': token.trim(), Accept: 'application/json' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: requestSignal(signal),
       redirect: 'error'
     });
     if (!response.ok) throw restError(response);
     const data = await readBoundedJson(response);
-    if (reference.nodeId ? !data?.nodes?.[reference.nodeId] : !data?.document) {
+    if (reference.nodeId ? !data?.nodes?.[reference.nodeId]?.document : !data?.document) {
       throw new FigmaError(404, reference.nodeId ? 'Figma could not find this node in the file.' : 'Figma did not return a file document.');
     }
     return { reference, data };
@@ -145,7 +152,7 @@ async function readFigma(input, { token, fetchImpl = globalThis.fetch } = {}) {
 
 // Figma's image API returns a short-lived download URL, not the image bytes.
 // Never follow arbitrary URLs from the response or forward the server token to a CDN.
-async function exportFigmaAsset(fileKey, nodeId, format, scale, { token, fetchImpl = globalThis.fetch } = {}) {
+async function exportFigmaAsset(fileKey, nodeId, format, scale, { token, signal, fetchImpl = globalThis.fetch } = {}) {
   if (typeof token !== 'string' || !token.trim()) {
     throw new FigmaError(503, 'Set FIGMA_ACCESS_TOKEN in the local Dialogue .env or server environment to export Figma assets.');
   }
@@ -161,7 +168,7 @@ async function exportFigmaAsset(fileKey, nodeId, format, scale, { token, fetchIm
   try {
     const response = await fetchImpl(endpoint.href, {
       method: 'GET', headers: { 'X-Figma-Token': token.trim(), Accept: 'application/json' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: 'error'
+      signal: requestSignal(signal), redirect: 'error'
     });
     if (!response.ok) {
       await response.body?.cancel?.();
@@ -176,7 +183,7 @@ async function exportFigmaAsset(fileKey, nodeId, format, scale, { token, fetchIm
         url.username || url.password || url.port || url.hash) {
       throw new FigmaError(502, 'Figma returned an untrusted asset URL.');
     }
-    const image = await fetchImpl(url.href, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: 'error' });
+    const image = await fetchImpl(url.href, { signal: requestSignal(signal), redirect: 'error' });
     if (!image.ok) {
       await image.body?.cancel?.();
       throw new FigmaError(502, 'Figma asset download failed.');

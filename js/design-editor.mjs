@@ -1,5 +1,5 @@
 // Register the shared canvas and conversation listeners before announcing the workspace.
-import './prototype-review.mjs';
+import { loadDesignPrompt, setDesignViewport, availableCanvasViewport } from './prototype-review.mjs';
 import { navigationItems } from './design-navigation.mjs';
 import { $, node, api, menu, duplicate, confirmAction, message } from './design-shell.mjs';
 if (document.readyState === 'loading')
@@ -124,7 +124,13 @@ async function preview(force = false) {
   const sequence = ++previewSequence;
   const result = await api(base + '/preview' + (inspecting ? '/' + inspecting : ''));
   if (sequence !== previewSequence) return;
+  if (result.hold && shown && frame.dataset.revision === result.hold) {
+    renewAt = Date.now() + 1500;
+    return;
+  }
   if (result.url) {
+    setDesignViewport(result.fixedViewport, project.type === 'Website');
+    frame.dataset.revision = result.revision;
     frame.dataset.managed = String(!!result.managed);
     if (!host.hasAttribute('data-awaiting-layout')) state.hidden = true;
     host.hidden = false;
@@ -232,7 +238,7 @@ function renderCheckpoints() {
       if (!await confirmAction('Restore this checkpoint?', 'Your later checkpoints will stay in History.', 'Restore')) return;
       restore.disabled = true;
       try {
-        await api(base + '/restore/' + r.id, {});
+        await api(base + '/restore/' + r.id, {canvasViewport: availableCanvasViewport()});
         await returnToConversation();
         await refresh(true);
       } catch (e) {message(e.message); restore.disabled = false;}
@@ -272,14 +278,19 @@ async function refresh(force = false) {
 }
 try {
   await refresh(true);
-  const input = $('#review-comment');
   if (params.has('start') && project.prompt && project.owner) {
     window.history.replaceState({}, '', location.pathname + '?id=' + encodeURIComponent(id));
-    input.value = project.prompt;
-    input.dispatchEvent(new Event('input'));
+    const ready = loadDesignPrompt(project.prompt);
     const data = await api(base + '/conversation');
-    if (!data.requests.length) $('[data-comment-form]').requestSubmit();
+    if (ready && !data.requests.length) {
+      // Projects opens by animating the canvas width. Capture its settled size for the first request.
+      await Promise.allSettled(canvas.getAnimations().filter(a => a.animationName === 'open-project').map(a => a.finished));
+      $('[data-comment-form]').requestSubmit();
+    }
   }
+  // A settled request can expose a new verified revision. Refresh the open
+  // editor immediately, including when WebKit throttles its visibility poll.
+  addEventListener('dialogue:request-completed', () => refresh().catch(e => message(e.message)));
   timer = setInterval(() => {
     if (!document.hidden) refresh().catch((e) => message(e.message));
   }, 2500);
