@@ -360,11 +360,11 @@ test('local ChatGPT browser sign-in completes through OMP’s loopback callback'
         throw Error('External request blocked by browser fixture');
       };
     }`);
-  const auth = new AgentAuth({dataRoot:tmp,appRoot:ROOT,localBrowser:true,env:{HOME:home,PI_CODING_AGENT_DIR:path.join(home,'.omp','agent')}});
+  const launches=[];
+  const auth = new AgentAuth({dataRoot:tmp,appRoot:ROOT,directBrowser:true,openBrowser:async url=>launches.push(url),
+    env:{HOME:home,PI_CODING_AGENT_DIR:path.join(home,'.omp','agent')}});
   t.after(async()=>{auth.shutdown();provider.server.close();await fsp.rm(tmp,{recursive:true,force:true});});
-  // A separate test exercises live text probes. This test verifies persistence
-  // by starting a fresh RPC process and reading only the provider's auth flag.
-  auth.probe = async ({model})=>({model,ready:(await auth.providers()).some(p=>p.id==='openai-codex' && p.authenticated)});
+  await auth.saveModel('openai-codex/saved-selection');
   const session = await auth.startLogin('openai-codex');
   const event = async name => {
     const end = Date.now()+25000;
@@ -379,12 +379,21 @@ test('local ChatGPT browser sign-in completes through OMP’s loopback callback'
   };
   const opened=await event('open_url');
   assert.equal(opened.method,'browser');
+  assert.equal(session.state().canOpen,true);
+  await Promise.all([auth.openSignIn(session),auth.openSignIn(session)]);
+  assert.deepEqual(launches,[opened.url]);
   const url=new URL(opened.url),callback=new URL(url.searchParams.get('redirect_uri'));
   assert.equal(url.hostname,'auth.openai.com');
   assert.ok(['localhost','127.0.0.1','[::1]'].includes(callback.hostname));
   callback.searchParams.set('state',url.searchParams.get('state'));callback.searchParams.set('code','fixture-code');
   assert.equal((await fetch(callback)).status,200);
-  assert.equal((await event('done')).status.ready,true);
+  assert.equal((await event('done')).status.model,'openai-codex/saved-selection');
+  const reopened = new AgentAuth({dataRoot:tmp,appRoot:ROOT,directBrowser:true,env:auth.ompEnv()});
+  t.after(()=>reopened.shutdown());
+  assert.equal(reopened.connectedProvider,'openai-codex');
+  assert.equal(reopened.model,'openai-codex/saved-selection');
+  await assert.rejects(auth.settingsCatalogue.bind({...auth,catalogue:async()=>{throw Error('fixture offline');}}),/fixture offline/);
+  assert.ok((await reopened.providers()).some(p=>p.id==='openai-codex' && p.authenticated));
   assert.ok(provider.state.calls.includes('/oauth/token'));
   assert.equal(session.events.some(e=>e.event==='input'),false);
   // Exercise a provider-supported gateway catalogue independently of OAuth.

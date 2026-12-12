@@ -60,3 +60,9 @@
 .settings-model-control{display:flex;position:relative;flex:none;min-width:0;max-width:210px}.settings-model-control>img{position:absolute;right:8px;top:4px;pointer-events:none;transform:scaleY(-1)}
 
 .settings-v2 .profile-copy strong,.settings-v2 .profile-copy>span,.settings-member-copy strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.settings-provider-status{font-size:12px;color:#666;min-width:0;overflow-wrap:anywhere}
+.settings-provider.is-connected .settings-provider-status{color:#366555}
+.settings-provider:has(.settings-provider-input){flex-wrap:wrap}
+.settings-provider-input{display:flex;align-items:center;gap:4px;margin:0;min-width:0}
+.settings-provider-input input{width:120px;min-width:0;padding:6px 8px;font:inherit}

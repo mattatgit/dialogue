@@ -1,4 +1,5 @@
 // Settings V2: per-person identity/connection; grid keeps browser-local storage.
+const native=Boolean(window.dialogueAppVersion);
 const localDesign=Boolean(document.documentElement.dataset.localDesign);
 const $ = selector => document.querySelector(selector);
 const node = (tag,text='',className='') => {const n=document.createElement(tag);n.textContent=text;if(className)n.className=className;return n;};
@@ -8,6 +9,8 @@ const photo = (container,user) => {container.replaceChildren();if(user.avatarUrl
 const textButton = (text,task) => {const b=node('button',text,'settings-text-button');b.type='button';b.addEventListener('click',()=>act(b,task));return b;};
 let refreshWorkspace;
 let api,session,members=[],providerState,providers=[],models=[],refreshSequence=0;
+let attempt, loadingAttempt=false, loadingModels=false, modelListFailed=false, resumedAttempt=false;
+const loginEndpoint='/api/agent/login';
 const tell = (message,error=true) => {const n=$('[data-account-status]');n.textContent=message;n.style.color=error?'#a33c12':'#6b6b6b';};
 async function act(button,work) {if(button.disabled)return;button.disabled=true;tell('');try{await work();}catch(e){tell(e.name==='NotAllowedError'?'The passkey request was cancelled or timed out. Please try again.':e.message);}finally{button.disabled=false;}}
 const managementRow = (label,button) => {const row=node('div','','settings-management-row');row.append(node('span',label),button);return row;};
@@ -95,46 +98,196 @@ function bindProfile() {
   $('[data-avatar-remove]').addEventListener('click',e=>act(e.currentTarget,()=>withAvatarLock(async()=>{if(refreshWorkspace)await window.dialogueWorkspaceAction('removePhoto');await api('/api/account/avatar','DELETE');session.user.avatarUrl=null;window.DialogueAccount.updateProfile(session.user);renderAvatar();await renderMembers();$('[data-profile-save]').textContent='Saved';})));
 }
 function connectionMessage(message) {$('[data-connection-status]').textContent=message;}
+function renderProviders() {
+  const activeService=providerState.disconnected ? null : providerState.connectedProvider || providerState.model?.split('/')[0];
+  const lookup=new Map(providers.map(p=>[p.id,p]));
+  const rows=popular.map(([id,name,icon])=>providerRow({...lookup.get(id),id,name,available:lookup.has(id)},icon));
+  const extra=providers.filter(p=>!popular.some(([id])=>id===p.id));
+  const featured=native?[]:extra.filter(p=>p.id===activeService);
+  if(native && extra.some(p=>p.id===attempt?.provider))$('[data-other-services]').open=true;
+  const focus=document.activeElement?.closest('.settings-provider');
+  const action=document.activeElement?.className;
+  const list=$('[data-settings-providers]');
+  list.replaceChildren(...rows,...featured.map(p=>providerRow(p)));
+  $('[data-other-provider-list]').replaceChildren(...extra.filter(p=>!featured.includes(p)).map(p=>providerRow(p)));
+  if(focus && action) {
+    const updated=[...document.querySelectorAll('.settings-provider')].find(row=>row.dataset.provider===focus.dataset.provider);
+    const controls=[...(updated?.querySelectorAll('button,select,input') || [])];
+    (controls.find(c=>c.className===action && !c.disabled) || controls.find(c=>!c.disabled))?.focus({preventScroll:true});
+  }
+}
+
+function updateAttempt(next) {
+  if (attempt?.id===next?.id && attempt?.state===next?.state && attempt?.input===next?.input &&
+      attempt?.message===next?.message && attempt?.provider===next?.provider) return;
+  attempt=next;
+  renderProviders();
+}
+
+async function followAttempt(current) {
+  try {
+    while(attempt?.id===current.id) {
+      const {attempt:latest}=await api(loginEndpoint);
+      if(attempt?.id!==current.id)return;
+      if(latest?.id!==current.id || latest.state==='cancelled') {
+        updateAttempt(null);
+        if(resumedAttempt)await refreshConnection();
+        return;
+      }
+      if(latest.state==='done') {
+        providerState={...providerState,disconnected:false,connectedProvider:latest.provider,
+          model:providerState.model?.split('/')[0]===latest.provider?providerState.model:null};
+        loadingModels=true;
+        updateAttempt(null);
+        await refreshConnection();
+        return;
+      }
+      updateAttempt(latest);
+      if(latest.state==='error') return;
+      if(latest.canOpen) await api(loginEndpoint+'/'+latest.id+'/open','POST');
+      await new Promise(resolve=>setTimeout(resolve,350));
+    }
+  }catch {
+    if(attempt?.id===current.id)updateAttempt({...current, state:'error',message:'Could not check sign-in.'});
+  }
+}
+
+async function startProvider(provider) {
+  if(loadingAttempt || attempt?.state==='pending')return;
+  loadingAttempt=true;
+  const starting={provider:provider.id,state:'pending'};
+  updateAttempt(starting);
+  try {
+    const {id}=await api(loginEndpoint,'POST',{providerId:provider.id,method:'browser'});
+    if(attempt!==starting){await api(loginEndpoint+'/'+id,'DELETE').catch(()=>{});return;}
+    updateAttempt({...starting,id});
+    void followAttempt(attempt);
+  } catch {
+    if(attempt===starting)updateAttempt({...starting,state:'error',message:'Could not start sign-in. Finish any active request and try again.'});
+  } finally { loadingAttempt=false; }
+}
+
+async function cancelProvider(current) {
+  updateAttempt(null);
+  if(!current.id)return;
+  loadingAttempt=true;
+  try {
+    await api(loginEndpoint+'/'+current.id,'DELETE');
+    if(resumedAttempt)void refreshConnection();
+  }
+  catch(error){if(attempt===null)updateAttempt({...current,state:'error',message:'Could not cancel sign-in. Retry to check the connection.'});}
+  finally {loadingAttempt=false;}
+}
+
+async function loadProviderSettings() {
+  if(!native)return refreshConnection();
+  const snapshot=await api(loginEndpoint);
+  const current=snapshot.attempt;
+  if(current?.state==='pending'){
+    // A sign-in worker can hold the same reservation as catalogue discovery.
+    // Restore the row immediately from the backend snapshot after navigation.
+    providerState=await api('/api/agent');
+    providers=snapshot.providers;
+    resumedAttempt=true;
+    $('[data-other-services]').hidden=false;
+    updateAttempt(current);
+    void followAttempt(current);
+    return;
+  }
+  if(current?.state==='error')updateAttempt(current);
+  await refreshConnection();
+}
+
+function providerFeedback(row) {
+  const current=attempt;
+  const status=node('span', current.state==='pending'?'Connecting…':current.message,'settings-provider-status');
+  status.setAttribute('role','status');
+  row.append(status);
+  if(current.state==='error')return;
+  if(current.input) {
+    const key=current.input==='key';
+    const form=node('form','','settings-provider-input'), field=node('input');
+    field.type='password';field.required=true;field.maxLength=8192;field.autocomplete='off';
+    field.placeholder=key?'API key':'Authorisation code';field.setAttribute('aria-label',field.placeholder);
+    const submit=node('button','Continue','settings-text-button');submit.type='submit';
+    form.append(field,submit);row.append(form);
+    form.onsubmit=event=>{
+      event.preventDefault();
+      if(!field.value.trim() || submit.disabled)return;
+      submit.disabled=true;
+      api(loginEndpoint+'/'+current.id+'/input','POST',{value:field.value})
+        .then(()=>{field.value='';}).catch(()=>{status.textContent='Could not submit that value. Try again.';})
+        .finally(()=>{submit.disabled=false;});
+    };
+  }
+  const cancel=textButton('Cancel',()=>cancelProvider(current));
+  row.append(cancel);
+}
+
 function providerRow(provider,icon) {
-  const active=!providerState.disconnected && provider.authenticated && provider.id===providerState.model?.split('/')[0] && !['not-connected','rejected'].includes(providerState.status?.reason);
+  const confirmed=native && !providerState.disconnected && provider.id===providerState.connectedProvider
+    && !['not-connected','rejected'].includes(providerState.status?.reason);
+  const active=confirmed || !providerState.disconnected && provider.authenticated && provider.id===providerState.model?.split('/')[0] && !['not-connected','rejected'].includes(providerState.status?.reason);
   const row=node('div','','settings-row-card settings-provider'+(active?' is-connected':''));row.dataset.provider=provider.id;
   if(icon){const img=node('img','','settings-provider-icon');img.src=`assets/settings-v2/${icon}.svg`;img.alt='';row.append(img);}else row.append(node('span',initials(provider.name),'settings-provider-fallback'));
   row.append(node('span',provider.name,'settings-provider-name'));
+  const signingIn=native && attempt?.provider===provider.id && attempt.state==='pending';
+  const failed=native && attempt?.provider===provider.id && attempt.state==='error';
+  if(signingIn){providerFeedback(row);return row;}
   if(active) {
     const dot=node('img','','settings-connected-dot');dot.src='assets/settings-v2/connected-dot.svg';dot.alt='Connected';row.append(dot);
-    const select=node('select','','settings-model');select.setAttribute('aria-label',`${provider.name} model`);select.id='agent-model';
-    const choices=models.filter(m=>m.provider===provider.id);if(!choices.some(m=>m.id===providerState.model))choices.unshift({id:providerState.model,name:providerState.model.split('/').slice(1).join('/')+' (saved selection)',saved:true});
-    for(const model of choices){const option=node('option',model.name);option.value=model.id;option.disabled=Boolean(model.saved);select.append(option);}select.value=providerState.model;
-    const measure=document.createElement('canvas').getContext('2d');measure.font='12px "Inter Tight"';select.style.width=Math.min(210,Math.max(96,Math.ceil(measure.measureText(select.selectedOptions[0]?.textContent || '').width+48)))+'px';
-    select.addEventListener('change',()=>{select.disabled=true;connectionMessage('Switching model…');api('/api/agent/model','PUT',{model:select.value}).then(refreshConnection).catch(e=>{select.value=providerState.model;connectionMessage(e.message);}).finally(()=>select.disabled=false);});const modelControl=node('span','','settings-model-control'),arrow=node('img');arrow.src='assets/settings-v2/model-chevron.svg';arrow.alt='';modelControl.append(select,arrow);row.append(modelControl);
-    const disconnect=textButton('Disconnect',async()=>{connectionMessage('Disconnecting…');try{await api('/api/agent/connection','DELETE');await refreshConnection();}catch(e){connectionMessage(e.message);}});disconnect.classList.add('disconnect-action');row.append(disconnect);
+    if(native){dot.alt='';row.append(node('span','Connected','settings-provider-status'));}
+    if(providerState.model) {
+      const select=node('select','','settings-model');select.setAttribute('aria-label',`${provider.name} model`);select.id='agent-model';
+      const choices=models.filter(m=>m.provider===provider.id);if(!choices.some(m=>m.id===providerState.model))choices.unshift({id:providerState.model,name:providerState.model.split('/').slice(1).join('/')+' (saved selection)',saved:true});
+      for(const model of choices){const option=node('option',model.name);option.value=model.id;option.disabled=Boolean(model.saved);select.append(option);}select.value=providerState.model;
+      const measure=document.createElement('canvas').getContext('2d');measure.font='12px "Inter Tight"';select.style.width=Math.min(210,Math.max(96,Math.ceil(measure.measureText(select.selectedOptions[0]?.textContent || '').width+48)))+'px';
+      select.addEventListener('change',()=>{select.disabled=true;connectionMessage('Switching model…');api('/api/agent/model','PUT',{model:select.value}).then(refreshConnection).catch(e=>{select.value=providerState.model;connectionMessage(e.message);}).finally(()=>select.disabled=false);});const modelControl=node('span','','settings-model-control'),arrow=node('img');arrow.src='assets/settings-v2/model-chevron.svg';arrow.alt='';modelControl.append(select,arrow);row.append(modelControl);
+    }
+    if(native && (modelListFailed || !providerState.model)) {
+      const label=loadingModels?'Loading models…':modelListFailed?'Retry models':'Load models';
+      const retry=textButton(label,refreshConnection);retry.disabled=loadingModels;row.append(retry);
+    }
+    const disconnect=textButton('Disconnect',async()=>{connectionMessage('Disconnecting…');try{await api('/api/agent/connection','DELETE');if(native)updateAttempt(null);await refreshConnection();}catch(e){connectionMessage(e.message);}});disconnect.classList.add('disconnect-action');row.append(disconnect);
   } else {
-    const connect=textButton('Connect',async()=>window.DialogueAgent.show({provider,onClose:()=>refreshConnection()}));connect.classList.add('connect-action');connect.disabled=provider.available===false;row.append(connect);
+    if(failed)providerFeedback(row);
+    const connect=textButton(failed?'Retry':'Connect',()=>native?startProvider(provider):window.DialogueAgent.show({provider,onClose:()=>refreshConnection()}));
+    connect.classList.add(native?'provider-connect-action':'connect-action');
+    connect.disabled=provider.available===false || (native && attempt?.state==='pending');
+    row.append(connect);
   }
   return row;
 }
 async function refreshConnection() {
+  resumedAttempt=false;
   const sequence=++refreshSequence;
   connectionMessage('Loading services and models…');
   try {
-    const [state,data,catalog]=await Promise.all([api('/api/agent'),api('/api/agent/providers'),
-      api('/api/agent/models').catch(()=>({models:[],failed:true}))]);
+    const [state,data]=await Promise.all([api('/api/agent'),api('/api/agent/providers')]);
     if(sequence!==refreshSequence)return;
-    providerState=state;providers=data.providers;models=catalog.models;
-    const lookup=new Map(providers.map(p=>[p.id,p]));
-    const rows=popular.map(([id,name,icon])=>providerRow({...lookup.get(id),id,name,available:lookup.has(id)},icon));
-    const extra=providers.filter(p=>!popular.some(([id])=>id===p.id));const connected=extra.find(p=>!state.disconnected && p.authenticated && p.id===state.model?.split('/')[0] && !['not-connected','rejected'].includes(state.status?.reason));if(connected)rows.push(providerRow(connected));
-    $('[data-settings-providers]').replaceChildren(...rows);$('[data-other-provider-list]').replaceChildren(...extra.filter(p=>p!==connected).map(p=>providerRow(p)));
+    providerState=state;providers=data.providers;
+    if(native){loadingModels=true;renderProviders();}
+    const catalog=await api('/api/agent/models').catch(()=>({models:[],failed:true}));
+    const selected=native && state.connectedProvider && !state.model ? await api('/api/agent') : state;
+    if(sequence!==refreshSequence)return;
+    providerState=selected;models=catalog.models;loadingModels=false;
+    modelListFailed=Boolean(catalog.failed || ['failed','stale'].includes(catalog.discovery?.[selected.model?.split('/')[0] || selected.connectedProvider]));
+    renderProviders();
     $('[data-other-services]').hidden=false;
     const discovery=catalog.discovery?.[state.model?.split('/')[0]];
-    const catalogueMessage = catalog.failed ? 'The model list could not be loaded. Your saved selection is kept. Reopen Settings to retry.'
+    const catalogueMessage = native && modelListFailed ? 'Could not refresh the model list. Use Retry models in the connected row.'
+      : catalog.failed ? 'The model list could not be loaded. Your saved selection is kept. Reopen Settings to retry.'
       : ['failed','stale'].includes(discovery) ? 'Showing the cached model list. Reopen Settings when your connection is available to retry.'
       : !state.disconnected && providers.some(p=>p.authenticated && p.id===state.model?.split('/')[0]) && !models.some(m=>m.id===state.model)
         ? 'Your saved model is missing from the current list. Choose another model or reopen Settings to check again.' : '';
     connectionMessage(catalogueMessage || (state.status && !state.status.ready && !['not-connected'].includes(state.status.reason)?(state.status.detail || 'The model connection needs attention.') : ''));
     $('[data-connection-detail]').textContent=state.disconnected?'No service connected.':state.status?.detail || 'Select a service to connect.';
-    if(location.hash==='#agent-model'){const target=$('#agent-model') || $('[data-settings-providers] .connect-action:not(:disabled)');target?.scrollIntoView({block:'center'});target?.focus({preventScroll:true});}
-  } catch(e){if(sequence===refreshSequence)connectionMessage('Could not load the connection. Reopen Settings to retry. '+e.message);}
+    if(location.hash==='#agent-model'){const target=$('#agent-model') || $('[data-settings-providers] :is(.connect-action,.provider-connect-action):not(:disabled)');target?.scrollIntoView({block:'center'});target?.focus({preventScroll:true});}
+  } catch(e){if(sequence===refreshSequence){
+    loadingModels=false;modelListFailed=native;
+    if(native)renderProviders();
+    connectionMessage('Could not load the connection. '+(native?'Use Retry models or reopen Settings.':'Reopen Settings to retry. '+e.message));
+  }}
 }
 async function init() {
   if(document.readyState==='loading')await new Promise(r=>document.addEventListener('DOMContentLoaded',r,{once:true}));
@@ -177,7 +330,7 @@ async function init() {
     }
     $('#account-email').remove();document.querySelector('label[for=account-email]')?.remove();
   }
-  bindProfile();providerState={disconnected:true,model:null};$('[data-settings-providers]').replaceChildren(...popular.map(([id,name,icon])=>providerRow({id,name,available:false},icon)));await Promise.all([renderPasskeys(),renderMembers(),refreshConnection()]);
+  bindProfile();providerState={disconnected:true,model:null};$('[data-settings-providers]').replaceChildren(...popular.map(([id,name,icon])=>providerRow({id,name,available:false},icon)));await Promise.all([renderPasskeys(),renderMembers(),loadProviderSettings()]);
   $('[data-check-connection]').addEventListener('click',e=>act(e.currentTarget,async()=>{await api('/api/agent/check','POST');await refreshConnection();}));
   const menu=$('[data-profile-menu]'),profile=$('[data-profile-button]');const close=()=>{menu.hidden=true;profile.setAttribute('aria-expanded','false');};
   profile.addEventListener('click',()=>{menu.hidden=!menu.hidden;profile.setAttribute('aria-expanded',String(!menu.hidden));});

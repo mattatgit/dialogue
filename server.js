@@ -655,7 +655,7 @@ async function handleAgentApi(req, res, pathname) {
     for (const id of [...requests.active.keys(),...requests.saving.keys()]) if (accounts.editor(id)?.id===userId || requests.list(id).some(r=>r.status==='running'&&r.actor?.id===userId)) throw new HttpError(409,'Finish or stop your current request before changing the LLM connection.');
   }
   if (req.method === 'GET' && pathname === '/api/agent') {
-    sendJson(res, 200, { status: agentAuth.status(), model: agentAuth.model, defaultModel: agentAuth.defaultModel, disconnected: agentAuth.disconnected });
+    sendJson(res, 200, { status: agentAuth.status(), model: agentAuth.model, defaultModel: agentAuth.defaultModel, disconnected: agentAuth.disconnected, connectedProvider: agentAuth.connectedProvider });
     return true;
   }
   if (req.method === 'POST' && pathname === '/api/agent/check') {
@@ -668,7 +668,7 @@ async function handleAgentApi(req, res, pathname) {
     return true;
   }
   if (req.method === 'GET' && pathname === '/api/agent/models') {
-    sendJson(res, 200, await agentAuth.catalogue());
+    sendJson(res, 200, await agentAuth.settingsCatalogue());
     return true;
   }
   if (req.method === 'PUT' && pathname === '/api/agent/model') {
@@ -686,23 +686,32 @@ async function handleAgentApi(req, res, pathname) {
     sendJson(res, 201, { id: session.id });
     return true;
   }
-  const match = /^\/api\/agent\/login\/([^/]+)(?:\/(events|input))?$/.exec(pathname);
+  if (req.method === 'GET' && pathname === '/api/agent/login' && agentAuth.directBrowser) {
+    const attempt = agentAuth.login?.state() ?? null;
+    sendJson(res, 200, { attempt, ...(attempt?.state === 'pending' && { providers: agentAuth.lastProviders || [] }) });
+    return true;
+  }
+  const match = /^\/api\/agent\/login\/([^/]+)(?:\/(events|input|open))?$/.exec(pathname);
   if (!match) return false;
   const session = agentAuth.loginSession(match[1]);
-  if (req.method === 'GET' && match[2] === 'events') {
+  if (req.method === 'POST' && match[2] === 'open' && agentAuth.directBrowser) {
+    await agentAuth.openSignIn(session);
+    sendJson(res, 200, session.state());return true;
+  }
+  if (req.method === 'GET' && match[2] === 'events' && !agentAuth.directBrowser) {
     sendEventStream(res);
     session.subscribe(res);
     return true;
   }
   if (req.method === 'POST' && match[2] === 'input') {
     const body = await readJsonBody(req);
-    if (typeof body.value !== 'string' || !body.value.trim()) throw new HttpError(400, 'Paste the code or address first.');
+    if (typeof body.value !== 'string' || !body.value.trim() || body.value.length > 8192) throw new HttpError(400, 'Paste the code or address first.');
     session.answer(body.value.trim());
     sendJson(res, 202, { accepted: true });
     return true;
   }
   if (req.method === 'DELETE' && !match[2]) {
-    agentAuth.cancelLogin();
+    agentAuth.cancelLogin(session);
     sendJson(res, 200, { cancelled: session.id });
     return true;
   }

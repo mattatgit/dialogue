@@ -3,6 +3,8 @@
 // a live `omp -p` probe), the model selection every omp spawn shares, and
 // the web sign-in flow driven over `omp --mode rpc` (the same machinery as
 // omp's `/login`, so credentials land where omp expects them: agent.db).
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -18,8 +20,12 @@ const RPC_START_TIMEOUT_MS = 30 * 1000;
 const RPC_CALL_TIMEOUT_MS = 30 * 1000;
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 const PROBE_PROMPT = 'Reply with exactly: OK';
+const launchBrowser = promisify(execFile);
+const openDefaultBrowser = (url, signal) =>
+  launchBrowser('/usr/bin/open', [url], { signal, timeout: 10000 });
+
 const CODEX_DEVICE = 'openai-codex-device';
-function publicLoginProviders(providers, localBrowser = false) {
+function publicLoginProviders(providers, localBrowser = false, directBrowser = false) {
   const available = providers.filter(p => p.available !== false);
   const device = available.some(p => p.id === CODEX_DEVICE);
   const unique = new Map();
@@ -29,7 +35,7 @@ function publicLoginProviders(providers, localBrowser = false) {
   }
   return [...unique.values()].filter(p => p.id !== CODEX_DEVICE).map(({ id, name, authenticated }) => ({
     id, name: id === 'openai-codex' ? 'ChatGPT' : name, authenticated: Boolean(authenticated),
-    ...(id === 'openai-codex' ? { loginMethods: device ? (localBrowser ? ['browser', 'device'] : ['device', 'browser']) : ['browser'] } : {})
+    ...(id === 'openai-codex' ? { loginMethods: device && !directBrowser ? (localBrowser ? ['browser', 'device'] : ['device', 'browser']) : ['browser'] } : {})
   }));
 }
 function loginURL(value) {
@@ -202,6 +208,9 @@ class LoginSession {
     this.events = [];
     this.clients = new Set();
     this.pendingInput = null;
+    this.inputKind = null;
+    this.signInURL = null;
+    this.browserOpened = false;
     this.rpc = null;
     this.ended = false;
     this.timer = null;
@@ -227,13 +236,27 @@ class LoginSession {
     const entry = { event, data };
     this.events.push(entry);
     for (const res of this.clients) LoginSession.write(res, entry);
-    if (event === 'done' || event === 'error') this.end();
+    if (event === 'done' || event === 'error') {
+      this.result = { event, message: data.message };
+      this.end();
+    }
+  }
+
+  state() {
+    return {
+      id: this.id, provider: this.providerId,
+      state: this.result?.event || 'pending',
+      message: this.result?.message,
+      canOpen: !this.ended && Boolean(this.signInURL) && !this.browserOpened,
+      input: !this.ended ? this.inputKind : null
+    };
   }
 
   answer(value) {
     if (!this.pendingInput) throw new AgentAuthError(409, 'Nothing to paste into right now.');
     const id = this.pendingInput;
     this.pendingInput = null;
+    this.inputKind = null;
     this.rpc.send({ type: 'extension_ui_response', id, value });
   }
 
@@ -242,18 +265,23 @@ class LoginSession {
     this.ended = true;
     clearTimeout(this.timer);
     this.rpc?.kill();
+    this.signInURL = null;
+    this.pendingInput = null;
     for (const res of this.clients) res.end();
     this.clients.clear();
   }
 }
 
 class AgentAuth extends EventEmitter {
-  constructor({ dataRoot, appRoot, env = {}, runtime = null, localBrowser = false }) {
+  constructor({ dataRoot, appRoot, env = {}, runtime = null, localBrowser = false, directBrowser = false, openBrowser = openDefaultBrowser, loginTimeout = LOGIN_TIMEOUT_MS }) {
     super();
     this.dataRoot = dataRoot;
     this.environment = env;
     this.runtime = runtime;
-    this.localBrowser = localBrowser;
+    this.localBrowser = localBrowser || directBrowser;
+    this.directBrowser = directBrowser;
+    this.openBrowser = openBrowser;
+    this.loginTimeout = loginTimeout;
     this.abort = new AbortController();
     this.configPath = path.join(appRoot, 'omp', 'config.yml');
     this.bootstrapPath = path.join(appRoot, 'omp', 'bootstrap-provider.js');
@@ -261,11 +289,17 @@ class AgentAuth extends EventEmitter {
     this.defaultModel = configDefaultModel(this.configPath);
     this.model = this.defaultModel;
     this.disconnected = false;
+    this.connectedProvider = null;
     this.explicitConnection = false;
     this.changes = Promise.resolve();
     try {
       const saved = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8'));
       if (isModelId(saved.model)) { this.model = saved.model; this.explicitConnection = true; }
+      if (this.directBrowser && typeof saved.provider === 'string' && /^[\w.-]+$/.test(saved.provider)) {
+        this.connectedProvider = saved.provider;
+        this.model = isModelId(saved.model) && saved.model.split('/')[0] === saved.provider ? saved.model : null;
+        this.explicitConnection = true;
+      }
       this.disconnected = saved.disconnected === true;
     } catch {
       // no saved selection: use the config default
@@ -403,17 +437,25 @@ class AgentAuth extends EventEmitter {
     if (model === this.model && !this.disconnected && this.explicitConnection) return;
     await this.writeSettings({model});
     this.model = model;
+    this.connectedProvider = null;
     this.disconnected = false;
     this.explicitConnection = true;
     this.last = null;
     this.emit('model', model);
   }
 
-  async writeSettings(value) {
+  async writeSettings(value, current = () => true) {
     await fsp.mkdir(this.dataRoot,{recursive:true});
     const file=this.settingsPath+'.'+require('node:crypto').randomUUID()+'.tmp';
-    try { await fsp.writeFile(file,JSON.stringify(value)+'\n',{mode:0o600,flag:'wx'});await fsp.rename(file,this.settingsPath); }
-    finally { await fsp.rm(file,{force:true}); }
+    try {
+      await fsp.writeFile(file,JSON.stringify(value)+'\n',{mode:0o600,flag:'wx'});
+      if (!current()) return false;
+      // Commit after the final synchronous attempt check, with no cancellation
+      // window between the check and the atomic rename.
+      fs.renameSync(file,this.settingsPath);
+      return true;
+    }
+    finally { fs.rmSync(file,{force:true}); }
   }
   change(task) {
     const next=(this.changes || Promise.resolve()).catch(()=>{}).then(task);
@@ -443,7 +485,7 @@ class AgentAuth extends EventEmitter {
     this.cancelLogin();
     return this.change(async()=>{
       await this.inflight?.catch(()=>{});
-      await this.writeSettings({model:this.model,disconnected:true});
+      await this.writeSettings({model:this.model,disconnected:true,...(this.connectedProvider && {provider:this.connectedProvider})});
       this.disconnected=true;
       this.last={ready:false,reason:'not-connected',detail:'Connect an LLM service to continue.',model:this.model,checkedAt:new Date().toISOString()};
       this.emit('model',this.model);return this.last;
@@ -473,7 +515,9 @@ class AgentAuth extends EventEmitter {
 
   async providers() {
     const data = await this.withRpc((rpc) => rpc.request({ type: 'get_login_providers' }));
-    return publicLoginProviders(data.providers, this.localBrowser);
+    const providers = publicLoginProviders(data.providers, this.localBrowser, this.directBrowser);
+    if (this.directBrowser) this.lastProviders = providers;
+    return providers;
   }
 
   static publicModels(models) {
@@ -495,6 +539,18 @@ class AgentAuth extends EventEmitter {
     });
   }
 
+  async settingsCatalogue() {
+    const provider = this.connectedProvider;
+    const catalogue = await this.catalogue();
+    if (provider && !this.model && !this.disconnected) {
+      const picked = AgentAuth.pickModel(catalogue.models, provider);
+      if (picked) await this.change(async () => {
+        if (this.connectedProvider === provider && !this.model && !this.disconnected) await this.saveModel(picked);
+      });
+    }
+    return catalogue;
+  }
+
   static pickModel(models, providerId) {
     const candidates = models.filter((model) => model.provider === providerId);
     for (const pattern of MODEL_PREFERENCE) {
@@ -511,15 +567,39 @@ class AgentAuth extends EventEmitter {
     providerId = providerId.trim();
     if (providerId === CODEX_DEVICE) { providerId = 'openai-codex'; method = 'device'; }
     if (method === 'device' && providerId !== 'openai-codex') throw new AgentAuthError(400, 'Device sign-in is not supported for this service.');
+    if (this.directBrowser) {
+      if (method === 'device') throw new AgentAuthError(400, 'Choose browser sign-in in Dialogue.');
+      if (this.login && !this.login.ended) {
+        if (this.login.providerId === providerId) return this.login;
+        throw new AgentAuthError(409, 'Finish or cancel the current sign-in first.');
+      }
+    }
     this.cancelLogin();
     const session = new LoginSession(providerId, method);
     this.login = session;
-    session.timer = setTimeout(() => session.push('error', { message: 'The sign-in took too long. Start it again.' }), LOGIN_TIMEOUT_MS);
+    session.timer = setTimeout(() => session.push('error', { message: 'Sign-in timed out.' }), this.loginTimeout);
+    const running = this.runLogin(session);
+    if (this.directBrowser) running.catch(() => session.push('error', { message: 'Sign-in could not be started.' }));
+    else await running;
+    return session;
+  }
+
+  async openSignIn(session) {
+    if (!this.directBrowser || !session.state().canOpen) return;
+    session.browserOpened = true;
+    try { await this.openBrowser(session.signInURL, session.abort.signal); }
+    catch { session.push('error', { message: 'Could not open your default browser.' }); }
+  }
+
+  async runLogin(session) {
     const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'dialogue-login-'));
     let rpc;
     try { rpc = await this.rpcChild(cwd, AbortSignal.any([this.abort.signal, session.abort.signal])); }
     catch (error) { await fsp.rm(cwd, { recursive: true, force: true }); session.push('error', { message: 'The model connection could not be started. Please try again.' }); throw error; }
-    if (session.ended) { rpc.kill(); await fsp.rm(cwd, { recursive: true, force: true }); return session; }
+    if (session.ended) {
+      rpc.kill(); await rpc.exited; await rpc.child.workerFinished;
+      await fsp.rm(cwd, { recursive: true, force: true }); return;
+    }
     session.rpc = rpc;
     rpc.exited.then(() => fsp.rm(cwd, { recursive: true, force: true }).catch(() => {}));
     rpc.onFrame((frame) => {
@@ -529,12 +609,13 @@ class AgentAuth extends EventEmitter {
           if (!loginURL(frame.url)) { session.push('error', { message: 'The service returned an invalid sign-in address.' }); break; }
           // OMP can race its loopback listener against an optional paste prompt.
           // Only suppress that prompt when OMP advertised an actual local listener.
-          if (this.localBrowser && session.providerId === 'openai-codex' && session.method === 'browser') {
+          if (this.localBrowser && session.method === 'browser' && (this.directBrowser || session.providerId === 'openai-codex')) {
             const redirect = loginURL(new URL(frame.url).searchParams.get('redirect_uri'));
             const launch = loginURL(frame.launchUrl);
             session.automaticCallback = Boolean(redirect && launch && new URL(redirect).protocol === 'http:'
               && new URL(redirect).origin === new URL(launch).origin);
           }
+          if (this.directBrowser && !session.signInURL && !session.ended) session.signInURL = loginURL(frame.url);
           session.push('open_url', { url: loginURL(frame.url), method: session.method, automaticCallback: Boolean(session.automaticCallback),
             ...(frame.instructions ? { instructions: frame.instructions } : {}),
             ...(session.method === 'device' ? { userCode: /^Enter code:\s*([A-Z0-9-]{4,40})\s*$/i.exec(frame.instructions || '')?.[1] || null } : {}) });
@@ -545,6 +626,7 @@ class AgentAuth extends EventEmitter {
         case 'input':
           if (session.automaticCallback && /paste.*(?:code|url|address)/i.test(frame.title || '')) break;
           session.pendingInput = frame.id;
+          if (this.directBrowser) session.inputKind = /api[ -]*key/i.test(frame.title || '') ? 'key' : 'code';
           session.push('input', { title: frame.title || 'Paste the code', ...(frame.placeholder ? { placeholder: frame.placeholder } : {}) });
           break;
         case 'select':
@@ -557,11 +639,17 @@ class AgentAuth extends EventEmitter {
           break;
       }
     });
-    this.driveLogin(session, rpc).catch((error) => session.push('error', { message:
-      session.method === 'device' && /(?:device authorization initiation failed|device token polling failed):\s*(?:401|403|404)/i.test(error.message)
-        ? 'ChatGPT did not allow device sign-in. Check that device code login is enabled in your ChatGPT security or workspace settings, then try again. Browser sign-in is also available.'
-        : error.message }));
-    return session;
+    this.driveLogin(session, rpc).catch((error) => {
+      if (this.directBrowser) {
+        if (/cancelled|canceled|access_denied|user denied/i.test(error.message)) this.cancelLogin(session);
+        else session.push('error', { message: 'Sign-in could not be completed.' });
+        return;
+      }
+      session.push('error', { message:
+        session.method === 'device' && /(?:device authorization initiation failed|device token polling failed):\s*(?:401|403|404)/i.test(error.message)
+          ? 'ChatGPT did not allow device sign-in. Check that device code login is enabled in your ChatGPT security or workspace settings, then try again. Browser sign-in is also available.'
+          : error.message });
+    });
   }
 
   async driveLogin(session, rpc) {
@@ -577,6 +665,23 @@ class AgentAuth extends EventEmitter {
     session.push('method', { method: session.method });
     await rpc.request({ type: 'login', providerId: session.loginProviderId }, LOGIN_TIMEOUT_MS);
     if (session.ended) return;
+    if (this.directBrowser) {
+      rpc.close(); await rpc.exited; await rpc.child.workerFinished;
+      await this.change(async () => {
+        const current = () => this.login === session && !session.ended;
+        if (!current()) return;
+        const model = this.model?.split('/')[0] === session.providerId ? this.model : null;
+        if (!await this.writeSettings({model,provider:session.providerId},current)) return;
+        this.model = model;
+        this.connectedProvider = session.providerId;
+        this.disconnected = false;
+        this.explicitConnection = true;
+        this.last = null;
+        this.emit('model', model);
+        session.push('done', { status: { model } });
+      });
+      return;
+    }
     session.push('progress', { message: 'Signed in. Checking the connection...' });
     // A provider that cannot serve the current model gets a model of its own.
     const provider = this.model?.split('/')[0];
@@ -598,11 +703,15 @@ class AgentAuth extends EventEmitter {
     return this.login;
   }
 
-  cancelLogin() {
-    if (!this.login) return;
-    const session = this.login;
-    this.login = null;
-    session.push('error', { message: 'Sign-in cancelled.' });
+  cancelLogin(session = this.login) {
+    if (!session || this.login !== session || session.ended) return;
+    if (this.directBrowser) {
+      session.result = { event: 'cancelled' };
+      session.end();
+    } else {
+      this.login = null;
+      session.push('error', { message: 'Sign-in cancelled.' });
+    }
   }
 
   shutdown() {

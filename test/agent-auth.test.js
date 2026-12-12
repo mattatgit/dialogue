@@ -87,3 +87,72 @@ test('a missing saved model leaves credentials and choice available for recovery
   assert.equal((await auth.check({force:true})).reason,'unreachable');
   assert.equal(auth.model,'example/previous');
 });
+
+test('Mac sign-in closes cancelled and expired attempts, opens once and ignores late completion', async t => {
+  const fs = require('node:fs/promises');
+  const os = require('node:os');
+  const path = require('node:path');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dialogue-direct-login-'));
+  const launches = [];
+  const auth = new AgentAuth({ dataRoot:root, appRoot:path.resolve(__dirname,'..'), directBrowser:true,
+    loginTimeout:120, openBrowser:async url => { launches.push(url); if(url.endsWith('/fail'))throw Error('browser unavailable'); } });
+  t.after(async () => { auth.shutdown(); await fs.rm(root,{recursive:true,force:true}); });
+  await auth.saveModel('old/selected');
+  const pending = [];
+  auth.rpcChild = async (_cwd, signal) => {
+    let receive, result, finished;
+    const attempt = {
+      signal,
+      emit: (method, data={}) => receive({ type:'extension_ui_request', method, ...data }),
+      finish: data => result(data),
+      ready: Promise.resolve(),
+      exited: new Promise(resolve => { finished=resolve; }),
+      child: {},
+      onFrame: handler => { receive=handler; },
+      request: () => new Promise(resolve => { result=resolve; }),
+      close: () => finished(0),
+      kill: () => finished(0)
+    };
+    pending.push(attempt);
+    return attempt;
+  };
+  async function until(condition) {
+    for(let i=0;i<200;i++) {
+      if(condition())return;
+      await new Promise(resolve=>setTimeout(resolve,5));
+    }
+    assert.fail('sign-in did not settle');
+  }
+  const early = await auth.startLogin('other');
+  auth.cancelLogin(early);
+  assert.equal(early.state().state,'cancelled');
+  await until(()=>pending[0]?.signal.aborted);
+  assert.deepEqual(launches,[]);
+  const failed = await auth.startLogin('other');
+  await until(()=>pending.length===2 && failed.rpc);
+  pending[1].emit('open_url',{url:'https://example.test/fail'});
+  await auth.openSignIn(failed);
+  assert.equal(failed.state().message,'Could not open your default browser.');
+  assert.equal(pending[1].signal.aborted,true);
+  const abandoned = await auth.startLogin('other');
+  await until(()=>pending.length===3 && abandoned.rpc);
+  pending[2].emit('open_url',{url:'https://example.test/abandoned'});
+  await Promise.all([auth.openSignIn(abandoned),auth.openSignIn(abandoned)]);
+  assert.equal(await auth.startLogin('other'),abandoned);
+  await until(()=>abandoned.ended);
+  assert.equal(abandoned.state().message,'Sign-in timed out.');
+  assert.equal(pending[2].signal.aborted,true);
+  const fresh = await auth.startLogin('other');
+  await until(()=>pending.length===4 && fresh.rpc);
+  pending[2].finish({});
+  pending[3].emit('input',{title:'Enter API key'});
+  assert.equal(fresh.state().input,'key');
+  pending[3].emit('open_url',{url:'https://example.test/retry'});
+  await auth.openSignIn(fresh);
+  await auth.disconnect();
+  pending[3].finish({});
+  await until(()=>pending[3].signal.aborted);
+  assert.equal(auth.disconnected,true);
+  assert.equal(auth.model,'old/selected');
+  assert.deepEqual(launches,['https://example.test/fail','https://example.test/abandoned','https://example.test/retry']);
+});
