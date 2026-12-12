@@ -245,6 +245,7 @@ function providerRow(provider,icon) {
       select.addEventListener('change',()=>{select.disabled=true;connectionMessage('Switching model…');api('/api/agent/model','PUT',{model:select.value}).then(refreshConnection).catch(e=>{select.value=providerState.model;connectionMessage(e.message);}).finally(()=>select.disabled=false);});const modelControl=node('span','','settings-model-control'),arrow=node('img');arrow.src='assets/settings-v2/model-chevron.svg';arrow.alt='';modelControl.append(select,arrow);row.append(modelControl);
     }
     if(native && (modelListFailed || !providerState.model)) {
+      if(modelListFailed && !loadingModels)row.append(node('span','Model list unavailable','settings-provider-status'));
       const label=loadingModels?'Loading models…':modelListFailed?'Retry models':'Load models';
       const retry=textButton(label,refreshConnection);retry.disabled=loadingModels;row.append(retry);
     }
@@ -261,7 +262,7 @@ function providerRow(provider,icon) {
 async function refreshConnection() {
   resumedAttempt=false;
   const sequence=++refreshSequence;
-  connectionMessage('Loading services and models…');
+  if(!native)connectionMessage('Loading services and models…');
   try {
     const [state,data]=await Promise.all([api('/api/agent'),api('/api/agent/providers')]);
     if(sequence!==refreshSequence)return;
@@ -275,8 +276,7 @@ async function refreshConnection() {
     renderProviders();
     $('[data-other-services]').hidden=false;
     const discovery=catalog.discovery?.[state.model?.split('/')[0]];
-    const catalogueMessage = native && modelListFailed ? 'Could not refresh the model list. Use Retry models in the connected row.'
-      : catalog.failed ? 'The model list could not be loaded. Your saved selection is kept. Reopen Settings to retry.'
+    const catalogueMessage = native && modelListFailed ? '' : catalog.failed ? 'The model list could not be loaded. Your saved selection is kept. Reopen Settings to retry.'
       : ['failed','stale'].includes(discovery) ? 'Showing the cached model list. Reopen Settings when your connection is available to retry.'
       : !state.disconnected && providers.some(p=>p.authenticated && p.id===state.model?.split('/')[0]) && !models.some(m=>m.id===state.model)
         ? 'Your saved model is missing from the current list. Choose another model or reopen Settings to check again.' : '';
