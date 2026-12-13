@@ -86,13 +86,13 @@ final class WorkspaceSignIn: NSObject, ASWebAuthenticationPresentationContextPro
         if let token {req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")}
         if path=="api/invite/preview" {req.setValue(Self.origin.absoluteString,forHTTPHeaderField:"Origin")}
         let (data,response) = try await network.data(for:req)
-        guard let http = response as? HTTPURLResponse else {throw WorkspaceIssue.message("Could not reach the pilot workspace.")}
+        guard let http = response as? HTTPURLResponse else {throw WorkspaceIssue.message("Could not reach the workspace.")}
         return (data,http.statusCode)
     }
     private func profile(_ token: String) async throws -> WorkspaceAccount? {
         let (data,status) = try await request("api/account",token:token)
         if status == 401 { return nil }
-        guard status == 200 else {throw WorkspaceIssue.message("The pilot workspace is unavailable. Your local files are still on this Mac.")}
+        guard status == 200 else {throw WorkspaceIssue.message("The workspace is unavailable. Your local files are still on this Mac.")}
         struct Access: Decodable { let workspace: PilotWorkspace?; let needsRecoveryCode: Bool }
         let access=try JSONDecoder().decode(Access.self,from:data)
         guard access.workspace != nil, !access.needsRecoveryCode else {

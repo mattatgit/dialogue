@@ -36,7 +36,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var stopping = false
     private var quitting = false
     private var waiters: [(Bool) -> Void] = []
-    private var updater: UpdateDriver!
+    private var updater: UpdateDriver?
     private var startupTimeout: Timer?
     private let bundle = Bundle.main
     private var version: String { bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as! String }
@@ -157,9 +157,19 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         do {
             try FileManager.default.createDirectory(at:support,withIntermediateDirectories:true,
                                                     attributes:[.posixPermissions:0o700])
-            updater = UpdateDriver(version:version,support:support)
-            updater.publish = { [weak self] _ in self?.publishUpdate() }
-            updater.prepare = { [weak self] callback in self?.stopBackend(callback) }
+            if updater == nil, bundle.object(forInfoDictionaryKey:"SUFeedURL") is String,
+               bundle.object(forInfoDictionaryKey:"SUPublicEDKey") is String {
+                #if DIALOGUE_WORKSPACE_PILOT
+                let updateRoot = pilotBase
+                #else
+                let updateRoot = support
+                #endif
+                let driver = UpdateDriver(version:version,support:updateRoot)
+                driver.publish = { [weak self] _ in self?.publishUpdate() }
+                driver.prepare = { [weak self] callback in self?.stopBackend(callback) }
+                updater = driver
+                driver.start()
+            }
             try startBackend()
         } catch { showFailure(error.localizedDescription) }
     }
@@ -422,14 +432,11 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         do { try supplyFigmaToken(figmaStore.saved() ?? "") }
         catch { figmaStatus = "Keychain could not supply your Figma token. Open Settings to reconnect." }
         // Presentation data is injected only into the application main frame.
-        let js = "if(location.origin === " + jsString(ready.origin) + "){window.dialogueAppVersion=" + jsString(version) + ";window.dialogueAppBuild=" + jsString(buildNumber) + ";}"
+        let js = "if(location.origin === " + jsString(ready.origin) + "){window.dialogueAppVersion=" + jsString(version) + ";window.dialogueAppBuild=" + jsString(buildNumber) + ";window.dialogueUpdateEnabled=" + (updater == nil ? "false" : "true") + ";}"
         view.configuration.userContentController.addUserScript(WKUserScript(source:js,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         view.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self] in
             self?.view.load(URLRequest(url:url.appendingPathComponent("projects.html")))
         }
-        #if !DIALOGUE_WORKSPACE_PILOT
-        updater.start()
-        #endif
     }
 
     // Send credentials only over the process's existing private control pipe.
@@ -504,9 +511,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard let url = action.request.url else {decisionHandler(.cancel);return}
         if url.scheme == "dialogue-app" {
             if trusted(action.sourceFrame), action.targetFrame?.isMainFrame == true, url.absoluteString == "dialogue-app://update" {
-                #if !DIALOGUE_WORKSPACE_PILOT
-                updater.action()
-                #endif
+                if webView.url?.path == "/settings.html" { updater?.action() }
             }
             if trusted(action.sourceFrame), action.targetFrame?.isMainFrame == true,
                action.navigationType == .linkActivated, let page = webView.url, isShell(page),

@@ -63,14 +63,15 @@ def build_icon(chromium, work, resources):
                 run("/usr/bin/sips", "-z", pixels, pixels, master, "--out", target, stdout=subprocess.DEVNULL)
     run("/usr/bin/iconutil", "-c", "icns", iconset, "-o", resources / "Dialogue.icns")
 
+# Installed identity is stable across the display-name change and Sparkle upgrades.
 PILOT_ID = "studio.idealogue.Dialogue.WorkspacePilot"
 PILOT_DOMAINS = ["applinks:workspace-test.idealogue.studio", "webcredentials:workspace-test.idealogue.studio"]
 
 def verify_workspace_image(image, version, build_number):
     """Check the signed app the tester actually receives, before the image is released."""
     expected = {
-        "CFBundleName": "Dialogue Workspace Pilot",
-        "CFBundleDisplayName": "Dialogue Workspace Pilot",
+        "CFBundleName": "Dialogue",
+        "CFBundleDisplayName": "Dialogue",
         "CFBundleIdentifier": PILOT_ID,
         "CFBundleExecutable": "Dialogue",
         "DialogueProfileName": "Dialogue Workspace Pilot",
@@ -81,7 +82,7 @@ def verify_workspace_image(image, version, build_number):
         run("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-quiet",
             "-mountpoint", mount, image)
         try:
-            app = Path(mount) / "Dialogue Workspace Pilot.app"
+            app = Path(mount) / "Dialogue.app"
             with (app / "Contents/Info.plist").open("rb") as stream:
                 info = plistlib.load(stream)
             for key, value in expected.items():
@@ -112,18 +113,30 @@ def workspace_entitlements(profile_path):
 def build(args):
     version=args.version
     if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version): raise ValueError("Use three numeric version components")
-    pilot = bool(args.workspace_profile or args.workspace_loopback)
+    # The shared-workspace app is Main. The local-only build stays available
+    # solely as an isolated updater and application test harness.
+    pilot = not args.acceptance
+    loopback = pilot and not args.workspace_profile
     if args.workspace_profile and not args.identity:
         raise ValueError("Supply the pilot Apple Development signing identity and a separate Mac provisioning profile.")
-    if pilot and (args.notary_profile or args.acceptance):
-        raise ValueError("Build the workspace pilot separately from the distribution and acceptance apps.")
+    if args.workspace_profile and (args.notary_profile or args.acceptance):
+        raise ValueError("Use the browser-first workspace build for notarised distribution and the separate fixture for acceptance.")
     pilot_ent = workspace_entitlements(args.workspace_profile) if args.workspace_profile else None
-    if not pilot and bool(args.identity) != bool(args.notary_profile):
+    if not args.workspace_profile and bool(args.identity) != bool(args.notary_profile):
         raise ValueError("A distribution build requires both Developer ID and the notary keychain profile. Omit both for an internal build.")
-    if args.build < 1 or (not pilot and len(base64.b64decode(args.public_key or "",validate=True))!=32): raise ValueError("Invalid build number or update public key")
-    feed=urlparse(args.feed or "")
-    if not pilot and feed.scheme!="https" and not ((not args.identity or pilot) and feed.scheme=="http" and feed.hostname=="127.0.0.1"):
-        raise ValueError("A signed release needs an HTTPS update feed; internal tests may use 127.0.0.1")
+    if args.build < 1:
+        raise ValueError("Invalid build number")
+    if bool(args.feed) != bool(args.public_key):
+        raise ValueError("Supply both the appcast address and the Sparkle public key, or omit both.")
+    if args.feed:
+        if len(base64.b64decode(args.public_key,validate=True)) != 32:
+            raise ValueError("Invalid Sparkle public key")
+        feed = urlparse(args.feed)
+        if not feed.hostname or feed.username or feed.password or (feed.scheme != "https" and
+                not (not args.identity and feed.scheme == "http" and feed.hostname == "127.0.0.1")):
+            raise ValueError("Use an HTTPS appcast, or an isolated 127.0.0.1 fixture for an internal build.")
+    elif args.identity and not args.workspace_profile:
+        raise ValueError("A signed release requires the approved HTTPS appcast and its public key.")
     cache=args.cache.resolve()
     cache.mkdir(parents=True,exist_ok=True)
     out=args.out.resolve()
@@ -133,8 +146,7 @@ def build(args):
     app_name="Dialogue"
     tag="Internal" if internal else "Release"
     if pilot:
-        app_name="Dialogue Workspace Pilot"
-        tag="WorkspacePilot"
+        tag="Main"
     if args.acceptance: tag="Acceptance"
     if args.acceptance and not internal: raise ValueError("The acceptance harness is only available for an ad-hoc candidate")
     image=out/f"Dialogue-{version}-{tag}-arm64.dmg"
@@ -197,10 +209,12 @@ def build(args):
               "SUFeedURL":args.feed,"SUPublicEDKey":args.public_key,"SUEnableAutomaticChecks":True,
               "SUAutomaticallyUpdate":False,"SUScheduledCheckInterval":86400,"SUShowReleaseNotes":False}
         if pilot:
-            info.update({"CFBundleIdentifier":PILOT_ID, "CFBundleURLTypes":[{"CFBundleURLName":PILOT_ID,"CFBundleURLSchemes":["dialogue-workspace-pilot"]}], "DialogueProfileName":app_name,"SUEnableAutomaticChecks":False})
-            for item in ["SUFeedURL","SUPublicEDKey"]:
-                info.pop(item,None)
+            info.update({"CFBundleIdentifier":PILOT_ID, "CFBundleURLTypes":[{"CFBundleURLName":PILOT_ID,"CFBundleURLSchemes":["dialogue-workspace-pilot"]}], "DialogueProfileName":"Dialogue Workspace Pilot"})
             if args.workspace_profile: shutil.copyfile(args.workspace_profile,contents/"embedded.provisionprofile")
+        if not args.feed:
+            info.pop("SUFeedURL")
+            info.pop("SUPublicEDKey")
+            info["SUEnableAutomaticChecks"] = False
         if args.acceptance:
             root=args.acceptance_root.resolve() if args.acceptance_root else None
             if not root or not str(root).startswith("/private/tmp/"): raise ValueError("Choose a disposable acceptance root in /private/tmp")
@@ -211,7 +225,7 @@ def build(args):
         if pilot:
             sources.append(ROOT/"mac/WorkspaceSignIn.swift")
             flags=["-D","DIALOGUE_WORKSPACE_PILOT"]
-            if args.workspace_loopback:
+            if loopback:
                 sources.append(ROOT/"mac/WorkspaceLoopback.swift")
                 flags.extend(["-D","DIALOGUE_WORKSPACE_LOOPBACK"])
         if args.acceptance:
@@ -267,10 +281,10 @@ if __name__=="__main__":
     for key in ["cache","out"]: parser.add_argument("--"+key,type=Path,required=True)
     for key in ["public-key","feed"]: parser.add_argument("--"+key)
     pilot=parser.add_mutually_exclusive_group()
-    pilot.add_argument("--workspace-loopback",action="store_true",help="Private pilot using the system browser and a one-time local return")
+    pilot.add_argument("--workspace-loopback",action="store_true",help="Compatibility alias for the default Main browser-first build")
     pilot.add_argument("--workspace-profile",type=Path,help="Mac Associated Domains provisioning profile for the separate workspace pilot")
     parser.add_argument("--identity")
     parser.add_argument("--notary-profile")
-    parser.add_argument("--acceptance",action="store_true")
+    parser.add_argument("--acceptance",action="store_true",help="Isolated local-only fixture for native and updater acceptance")
     parser.add_argument("--acceptance-root",type=Path)
     build(parser.parse_args())
