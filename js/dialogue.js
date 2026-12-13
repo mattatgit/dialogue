@@ -49,9 +49,9 @@
   if (gridForm) {
     import('./review-preferences.mjs').then(({ readGrid, writeGrid, preferencesPersisted, preferencesSaved }) => {
       const color = gridForm.elements.gridColor;
-      const style = gridForm.elements.gridStyle;
-      const local = document.documentElement.hasAttribute('data-local-design');
-      style.closest('label').hidden = !local;
+      const dots = gridForm.querySelector('[data-dot-settings]');
+      dots.hidden = !document.documentElement.hasAttribute('data-local-design');
+      dots.disabled = dots.hidden;
       const size = gridForm.elements.gridSize;
       const opacity = gridForm.elements.gridOpacity;
       const label = gridForm.querySelector('[data-grid-color-label]');
@@ -59,9 +59,10 @@
       const paint = () => {
         const grid = readGrid();
         color.value = grid.color;
-        style.value = grid.style;
         size.value = grid.size;
-        size.closest('label').hidden = local && grid.style === 'dots';
+        gridForm.elements.dotsEnabled.checked = grid.dots.enabled;
+        gridForm.elements.dotsColor.value = grid.dots.color;
+        gridForm.elements.dotsOpacity.value = grid.dots.opacity;
         opacity.value = grid.opacity;
         label.textContent = grid.color;
         const swatch=gridForm.querySelector('[data-grid-swatch]');if(swatch)swatch.style.backgroundColor=grid.color;
@@ -69,7 +70,10 @@
       gridForm.addEventListener('submit', (event) => event.preventDefault());
       gridForm.addEventListener('change', async () => {
         if (!gridForm.reportValidity()) return;
-        const grid = writeGrid({ ...readGrid(), color: color.value, style: style.value, size: Number(size.value), opacity: Number(opacity.value) });
+        writeGrid({ ...readGrid(), color: color.value, size: Number(size.value), opacity: Number(opacity.value),
+          ...(!dots.hidden && { dots: { enabled: gridForm.elements.dotsEnabled.checked,
+            color: gridForm.elements.dotsColor.value, opacity: Number(gridForm.elements.dotsOpacity.value) } }) });
+
         paint();
         await preferencesSaved();
         status.textContent = preferencesPersisted() ? (window.dialogueAppVersion ? 'Grid preferences saved on this Mac.' : 'Grid preferences saved in this browser.') : 'Grid preferences could not be saved.';

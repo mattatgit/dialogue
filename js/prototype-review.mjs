@@ -107,20 +107,24 @@ function updateGeometry() {
   const rootWidth = origin.width > 0 ? origin.width : viewport.width;
   const prototypeCenterX = geometry.gridX + rootWidth * geometry.scale / 2;
   $('.review-tools').style.left = localDesign ? '50%' : `${prototypeCenterX}px`;
-  const overlay = $('.review-grid');
-  overlay.hidden = !grid.enabled;
-  overlay.dataset.style = localDesign ? grid.style : 'lines';
-  overlay.style.setProperty('--grid-color', grid.color);
-  overlay.style.setProperty('--grid-opacity', grid.opacity / 100);
-  overlay.style.setProperty('--grid-step', `${(localDesign && grid.style === 'dots' ? 8 : grid.size) * geometry.scale}px`);
-  overlay.style.setProperty('--grid-dot-radius', `${0.85 * geometry.scale}px`);
-  overlay.style.setProperty('--grid-x', `${geometry.gridX}px`);
-  overlay.style.setProperty('--grid-y', `${geometry.gridY}px`);
+  const grids = [
+    [$('.review-grid:not(.review-canvas-dots)'), grid, grid.size],
+    [$('.review-canvas-dots'), { ...grid.dots, enabled: localDesign && grid.dots.enabled }, 8]
+  ];
+  for (const [layer, settings, pitch] of grids) {
+    layer.hidden = !settings.enabled;
+    layer.style.setProperty('--grid-color', settings.color);
+    layer.style.setProperty('--grid-opacity', settings.opacity / 100);
+    layer.style.setProperty('--grid-step', `${pitch * geometry.scale}px`);
+    layer.style.setProperty('--grid-dot-radius', `${0.85 * geometry.scale}px`);
+    layer.style.setProperty('--grid-x', `${geometry.gridX}px`);
+    layer.style.setProperty('--grid-y', `${geometry.gridY}px`);
+  }
   if (anchor) { drawAnchor(anchor); positionComposer(); }
 }
 function gridButton() {
   const button = $('[data-grid-toggle]'); button.setAttribute('aria-pressed', grid.enabled);
-  const label = `${grid.enabled ? 'Hide' : 'Show'} ${localDesign && grid.style === 'dots' ? '8pt dot' : grid.size + 'pt line'} grid`;
+  const label = `${grid.enabled ? 'Hide' : 'Show'} ${grid.size}pt alignment grid`;
   button.title = label; button.setAttribute('aria-label', label);
 }
 function clearShapes() { shape.setAttribute('hidden', ''); arrow.setAttribute('hidden', ''); }
@@ -129,6 +133,13 @@ function framePoint(event) {
   return { x: (event.clientX - r.x) / geometry.scale, y: (event.clientY - r.y) / geometry.scale };
 }
 function inFrame(p) { return p.x >= 0 && p.y >= 0 && p.x <= viewport.width && p.y <= viewport.height; }
+// The stage can clip a centred prototype inside its real iframe. Outside
+// that visible rectangle a Select gesture belongs to the Dialogue canvas.
+function inSelectionFrame(p) {
+  if (!inFrame(p)) return false;
+  if (!cropComponent || !validRect(origin) || !origin.width || !origin.height) return true;
+  return p.x >= origin.x && p.y >= origin.y && p.x < origin.x + origin.width && p.y < origin.y + origin.height;
+}
 function planePoint(p) { return { x: geometry.x + p.x * geometry.scale, y: geometry.y + p.y * geometry.scale }; }
 function drawAnchor(value) {
   clearShapes(); if (!geometry) return;
@@ -751,17 +762,18 @@ hit.addEventListener('pointermove', event => {
       ? p
       : { x: clamp(p.x, 0, viewport.width), y: clamp(p.y, 0, viewport.height) };
     drawAnchor(tool === 'arrow' ? { type: tool, start: drag.start, end: drag.end } : { type: tool, rect: rectFromPoints(drag.start, drag.end) });
-  } else if (tool === 'selection' && inFrame(p) && !hoverPending) {
+  } else if (tool === 'selection' && inSelectionFrame(p) && !hoverPending) {
     hoverPending = true;
     probe(p, 'hover');
     requestAnimationFrame(() => { hoverPending = false; });
-  } else if (!inFrame(p)) { hoverProbe = 0; clearShapes(); }
+  } else if (tool === 'selection' && !inSelectionFrame(p)) { hoverProbe = 0; clearShapes(); }
 });
 hit.addEventListener('pointerdown', event => {
   if (event.button !== 0 || !geometry || anchor || viewedSnapshot || !active?.terminal) return;
   const p = framePoint(event);
   if (tool === 'selection') {
-    if (inFrame(p)) probe(p, 'select');
+    if (inSelectionFrame(p)) probe(p, 'select');
+    else { selectedProbe = hoverProbe = 0; clearShapes(); }
     return;
   }
   if (tool === 'area' && !inFrame(p)) return;

@@ -13,6 +13,7 @@ final class UpdateDriver: NSObject, SPUUserDriver {
     private var offeredBuild = ""
     private var received: UInt64 = 0
     private var expected: UInt64 = 0
+    private var transient: Task<Void, Never>?
     private(set) var state: [String: Any] = [:]
 
     init(version: String, support: URL) {
@@ -45,8 +46,16 @@ final class UpdateDriver: NSObject, SPUUserDriver {
     }
 
     private func set(_ phase: String, _ title: String) {
+        transient?.cancel()
         state = ["phase":phase,"text":title,"version":version,"offered":offeredVersion]
         publish?(state)
+        if phase == "complete" {
+            transient = Task { [weak self] in
+                do { try await Task.sleep(for:.seconds(5)) } catch { return }
+                guard let self else { return }
+                self.set("idle", "Dialogue V" + self.version + " is installed")
+            }
+        }
     }
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
         reply(SUUpdatePermissionResponse(automaticUpdateChecks:true, sendSystemProfile:false))
@@ -78,7 +87,7 @@ final class UpdateDriver: NSObject, SPUUserDriver {
     func showDownloadDidReceiveData(ofLength length: UInt64) {
         received += length
         let amount = String(format:"%.1f", Double(received) / 1e6)
-        let total = expected > 0 ? String(format:" of %.1f",Double(expected) / 1e6) : ""
+        let total = expected >= received ? String(format:" of %.1f",Double(expected) / 1e6) : ""
         set("downloading","Downloading " + amount + total + " MB")
     }
     func showDownloadDidStartExtractingUpdate() { set("installing","Preparing update…") }

@@ -95,20 +95,33 @@
       }
       parts.unshift(part);
     }
-    return parts.join(' > ').slice(0, 1000);
+    return (parts.join(' > ') || el.localName).slice(0, 1000);
   }
-  function selectable(el) {
-    if (!usable(el) || el === document.documentElement || el === document.body) return false;
-    if (el.matches('button,a[href],input,select,textarea,label,summary,img,svg,video,canvas,[role=button],[role=link]'))
-      return true;
+  function hasPaint(style) {
+    return (style.backgroundColor !== 'transparent' &&
+      !/^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(style.backgroundColor)) ||
+      style.backgroundImage !== 'none' || style.boxShadow !== 'none' ||
+      ['Top', 'Right', 'Bottom', 'Left'].some(side =>
+        parseFloat(style['border' + side + 'Width']) > 0 &&
+        !['none','hidden'].includes(style['border' + side + 'Style']));
+  }
+  function selectionTarget(hit) {
     const surface = root();
-    if (surface && surface !== el && el.contains(surface) && isolatedComponent(surface)) return false;
-    const r = el.getBoundingClientRect();
-    const documentHeight = document.documentElement.scrollHeight;
-    // A page-sized wrapper is a backdrop even when it carries a fill or text
-    // in its children. Smaller cards, sections and panels remain selectable.
-    return !(r.left <= 1 && r.right >= innerWidth - 1 &&
-      r.top + scrollY <= 1 && r.bottom + scrollY >= documentHeight - 1);
+    for (let el = hit; usable(el); el = el.parentElement) {
+      if (el.matches('button,a[href],input,select,textarea,label,summary,img,svg,video,canvas,[role=button],[role=link]'))
+        return el;
+      const style = getComputedStyle(el);
+      if (hasPaint(style)) return el;
+      if (el === document.body || el === document.documentElement) continue;
+      const r = el.getBoundingClientRect();
+      const wrapsSurface = surface && el.contains(surface);
+      const pageSized = r.left <= 1 && r.right >= innerWidth - 1 &&
+        r.top <= 1 && r.bottom >= innerHeight - 1;
+      const structure = el.matches('main, section, article, header, footer, nav, aside, div, [role=main]');
+      const ownText = [...el.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+      if (!wrapsSurface && !pageSized && (!structure || ownText)) return el;
+    }
+    return null;
   }
   addEventListener('message', event => {
     const m = event.data;
@@ -118,8 +131,8 @@
     if (m.x < 0 || m.y < 0 || m.x >= innerWidth || m.y >= innerHeight) return;
     const hit = document.elementFromPoint(m.x, m.y);
     const semantic = m.action === 'arrow' && hit?.closest('h1,h2,h3,h4,h5,h6,button,a,label,input,textarea,[role=button],[role=heading]');
-    const el = semantic || hit;
-    if (m.action === 'arrow' ? !usable(el) : !selectable(el)) {
+    const el = m.action === 'arrow' ? semantic || hit : selectionTarget(hit);
+    if (!usable(el)) {
       send('selection', { action: m.action, requestId: m.requestId, selection: null });
       return;
     }

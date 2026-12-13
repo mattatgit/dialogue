@@ -21,12 +21,17 @@ export function placeComment(target, bounds, width, height, toolbar) {
 }
 
 export function gridSettings(value = {}) {
+  const colour = value => /^#[0-9a-f]{6}$/i.test(value || '') ? value.toUpperCase() : GRID_DEFAULTS.color;
+  const opacity = value => Math.round(clamp(value != null && Number.isFinite(Number(value)) ? value : 50, 0, 100));
+  const oldDots = !value.dots && value.style === 'dots';
+  const dots = oldDots ? value : value.dots || {};
   return {
-    enabled: value.enabled === true,
-    style: value.style === 'lines' ? 'lines' : 'dots',
+    enabled: !oldDots && value.enabled === true,
+    style: 'lines', // The legacy renderer retains the alignment grid on rollback.
     size: Math.round(clamp(value.size != null && Number.isFinite(Number(value.size)) ? value.size : 8, 2, 64)),
-    color: /^#[0-9a-f]{6}$/i.test(value.color || '') ? value.color.toUpperCase() : GRID_DEFAULTS.color,
-    opacity: Math.round(clamp(value.opacity != null && Number.isFinite(Number(value.opacity)) ? value.opacity : 50, 0, 100))
+    color: colour(value.color),
+    opacity: opacity(value.opacity),
+    dots: { enabled: dots.enabled === true, color: colour(dots.color), opacity: opacity(dots.opacity) }
   };
 }
 export function chronological(items) {

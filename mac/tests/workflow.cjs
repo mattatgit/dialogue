@@ -92,7 +92,8 @@ async function main() {
     }
     const checked=await api('/api/agent/check',{});assert.ok(checked.status.ready,JSON.stringify(checked.status));
     assert.equal(checked.model,'mac-review/dock');
-    const grid={enabled:true,color:'#557788',size:16,opacity:40};
+    const grid={enabled:true,style:'lines',color:'#557788',size:16,opacity:40,
+      dots:{enabled:false,color:'#BAE6FF',opacity:50}};
     if(creating) assert.deepEqual(await api('/api/account/grid',grid,'PUT'),grid);
     assert.deepEqual(await api('/api/account/grid'),grid);
     const receipt=path.join(profile,'workflow-receipt.json');

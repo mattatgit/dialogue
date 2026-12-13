@@ -15,5 +15,5 @@ test('Dialogue styling is opt-in and stages a bounded set of reusable assets', a
   assert.match(reference, /32px high, 8px radius/);
   assert.match(reference, /figma\.com\/design/);
   assert.deepEqual((await fs.readdir(path.join(directory, 'dialogue-style'))).sort(),
-    ['InterTight-Latin.woff2','InterTight-OFL.txt','more.svg','projects.svg','send.svg','settings.svg','share-chevron.svg']);
+    ['InterTight-Latin.woff2','InterTight-OFL.txt','controls.html','more.svg','projects.svg','send.svg','settings.svg','share-chevron.svg']);
 });

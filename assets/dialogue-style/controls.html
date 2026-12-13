@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Dialogue control reference</title>
+<style>
+@font-face { font-family:"Inter Tight"; src:url(InterTight-Latin.woff2); font-weight:100 900 }
+:root { color:#171717; font:14px/20px "Inter Tight", Inter, system-ui, sans-serif }
+body { margin:24px }
+fieldset { border:0; padding:0; margin:0 0 16px }
+legend { margin-bottom:8px; font-size:12px; font-weight:600 }
+button { height:32px; min-width:32px; box-sizing:border-box; padding:0 10px; border:0; border-radius:8px;
+  background:transparent; color:#323232; font:500 12px/16px "Inter Tight", Inter, system-ui, sans-serif; cursor:pointer }
+button:is(:hover,:focus-visible) { background:#ebebeb }
+button:active { background:#cdd1cd }
+button:focus-visible { outline:2px solid #6b6b6b; outline-offset:2px }
+button.primary { padding-inline:16px; background:#171717; color:white; font-weight:600 }
+button.primary:is(:hover,:focus-visible) { background:#323232 }
+button:disabled { color:#9ea39e; background:transparent; cursor:default }
+.segmented { display:inline-flex; padding:8px; gap:8px; border-radius:16px; background:white; box-shadow:0 0 20px #00000014 }
+.segmented button { min-width:80px; background:white }
+.segmented button:is(:hover,:focus-visible) { background:#f8f8f8 }
+.segmented button[aria-pressed=true] { background:#138ed5; color:white }
+.icon-action { display:inline-grid; place-items:center; padding:0 }
+.icon-action svg,.icon-action img { display:block; width:16px; height:16px; object-fit:contain }
+label { display:grid; gap:6px; max-width:320px; font-size:10px; line-height:12px; font-weight:500 }
+input { padding:0 16px; min-height:48px; border-radius:12px; border:0; background:#f8f8f8;
+  color:#171717; font:inherit; font-size:12px; outline:none }
+</style>
+<fieldset>
+  <legend>Primary and text actions</legend>
+  <button class="primary">Create</button><button>Cancel</button><button disabled>Update</button>
+  <button class="icon-action" aria-label="More"><img alt="" src="more.svg"></button>
+</fieldset>
+<fieldset>
+  <legend>Tool group, with Select pressed</legend>
+  <div class="segmented"><button aria-pressed="true">Select</button><button aria-pressed="false">Area</button><button aria-pressed="false">Arrow</button></div>
+</fieldset>
+<label>Name<input placeholder="Prototype name"></label>
+</html>

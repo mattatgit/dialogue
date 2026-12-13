@@ -200,16 +200,16 @@ test(
     const noTarget = await evaluate(`(()=>{
       window.blankSelection = false;
       addEventListener('message', ({data}) => {
-        if (data?.scope === 'dialogue-review' && data.type === 'selection' && data.action === 'select' && data.selection === null)
-          window.blankSelection = true;
+        if (data?.scope === 'dialogue-review' && data.type === 'selection' && data.action === 'select')
+          window.blankSelection = data.selection;
       });
       return true;
     })()`);
     assert.equal(noTarget, true);
     await selectAt(4, 180);
-    await wait(() => evaluate('window.blankSelection'), 'blank viewport reports no selection');
-    assert.equal(await visible('[data-annotation-form]'), false);
-    assert.equal(await visible('[data-selection-rect]'), false);
+    await wait(() => evaluate("window.blankSelection?.selector === 'html'"), 'authored page fill is selectable');
+    assert.equal(await visible('[data-annotation-form]'), true);
+    await click('[data-close-comment]');
     await click('[data-tool=arrow]');
     await evaluate("(()=>{const z=document.querySelector('[aria-label=\"Preview zoom\"]');z.value='0.75';z.dispatchEvent(new Event('change'))})()");
     // The fixture's heading occupies y=60–100 CSS px. Resolve the pointer

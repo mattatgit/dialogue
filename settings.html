@@ -36,10 +36,15 @@
       <section class="settings-section" id="members" aria-labelledby="members-title"><h2 id="members-title">Workspace members</h2><details class="settings-manage section-manager"><summary>Manage</summary><div class="settings-popover"><div data-member-tools></div><div data-working-copies></div><div data-local-accounts></div></div></details><div class="settings-rows" data-settings-members></div></section>
       <section class="settings-section" id="llm-connection" aria-labelledby="llm-title"><h2 id="llm-title">LLM connection</h2><details class="settings-manage section-manager" data-other-services><summary>More</summary><div class="settings-popover provider-popover"><div class="settings-rows" data-other-provider-list></div><details class="settings-connection-details"><summary>Connection details</summary><div><button class="settings-text-button" type="button" data-check-connection>Check connection</button><pre data-connection-detail></pre><p>Model choices come from your model runtime. It can use its cached catalogue while offline.</p><p>Disconnecting stops Dialogue using this service. Existing credentials in your model runtime are kept.</p></div></details></div></details><div class="settings-rows" data-settings-providers></div><p class="settings-error" data-connection-status role="status" aria-live="polite"></p></section>
       <section class="settings-section" id="grid" aria-labelledby="grid-title"><h2 id="grid-title">Grid</h2><form class="settings-rows" data-grid-settings>
-        <label class="settings-row-card"><span>Grid colour</span><span class="settings-grid-color"><output data-grid-color-label>#BAE6FF</output><span class="settings-grid-swatch" data-grid-swatch></span><input type="color" name="gridColor" value="#bae6ff" aria-label="Grid colour"></span></label>
-        <label class="settings-row-card" data-grid-style hidden><span>Grid style</span><select name="gridStyle" aria-label="Grid style"><option value="dots">8-point dots</option><option value="lines">Lines</option></select></label>
+        <label class="settings-row-card"><span>Alignment grid colour</span><span class="settings-grid-color"><output data-grid-color-label>#BAE6FF</output><span class="settings-grid-swatch" data-grid-swatch></span><input type="color" name="gridColor" value="#bae6ff" aria-label="Grid colour"></span></label>
         <label class="settings-row-card"><span>Grid point size</span><input class="settings-number" name="gridSize" type="number" min="2" max="64" step="1" required value="8" aria-label="Grid point size"></label>
-        <label class="settings-row-card"><span>Grid opacity %</span><input class="settings-number" name="gridOpacity" type="number" min="0" max="100" step="1" required value="50" aria-label="Grid opacity percentage"></label>
+        <label class="settings-row-card"><span>Alignment grid opacity %</span><input class="settings-number" name="gridOpacity" type="number" min="0" max="100" step="1" required value="50" aria-label="Grid opacity percentage"></label>
+        <fieldset data-dot-settings hidden class="settings-rows settings-dot-grid">
+          <legend>Canvas dot grid</legend>
+          <label class="settings-row-card">Show 8-point dots <input name="dotsEnabled" type="checkbox"></label>
+          <label class="settings-row-card">Dot colour <input name="dotsColor" type="color" value="#bae6ff"></label>
+          <label class="settings-row-card">Dot opacity % <input class="settings-number" name="dotsOpacity" type="number" min="0" max="100" required value="50"></label>
+        </fieldset>
         <p class="settings-grid-feedback" data-settings-status role="status" aria-live="polite"></p>
       </form></section>
     </div></div>

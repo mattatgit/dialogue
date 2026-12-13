@@ -36,7 +36,18 @@ async function load() {
   for (const p of [...projects].sort((a, b) => b.editedAt.localeCompare(a.editedAt))) {
     const cover = node('div', { className: 'design-cover' });
     if (/^#[a-f0-9]{6}$/i.test(p.thumbnailBackground || '')) cover.style.backgroundColor = p.thumbnailBackground;
-    if (p.thumbnail) cover.append(node('img', { className: 'design-thumbnail', src: p.thumbnail, alt: '' }));
+    if (p.thumbnail) {
+      const image = node('img', { className: 'design-thumbnail', alt: '' });
+      image.addEventListener('load', () => {
+        if (image.naturalHeight > image.naturalWidth) {
+          image.classList.add('is-tall');
+          image.style.setProperty('--thumbnail-natural-width', image.naturalWidth + 'px');
+        }
+        image.classList.add('is-loaded');
+      });
+      image.src = p.thumbnail;
+      cover.append(image);
+    }
     if (p.type) cover.append(node('span', { className: 'design-type', textContent: p.type }));
     cover.append(node('span', { className: 'design-creator' }, avatar(p.creator)));
     const open = node(
