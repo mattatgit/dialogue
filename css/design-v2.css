@@ -490,10 +490,23 @@ html[data-local-design] {
   border-radius: 8px;
   font-size: 12px;
 }
-.design-editor-notice button,
-.design-retry {
+.design-editor-notice button {
   font-weight: 600;
   text-decoration: underline;
+}
+.design-message-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+}
+.design-message-actions .design-retry {
+  color: inherit;
+  text-decoration: none;
+}
+.design-message-actions .design-retry:not(:disabled):is(:hover, :focus-visible) {
+  background: #ebebeb;
+  transform: none;
 }
 .conversation-sidebar[data-pane='history'] > :is(.conversation-messages,.conversation-composer,.conversation-jump,.design-editor-notice) {
   display: none;

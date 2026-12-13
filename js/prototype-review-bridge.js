@@ -2,11 +2,6 @@
 // starts an LLM, reads form values, or gains access to the parent application DOM.
 (() => {
   'use strict';
-  const script = document.currentScript;
-  const channel = script?.dataset.reviewChannel;
-  if (!/^[a-f0-9]{32}$/.test(channel || '') || window.parent === window) return;
-  const parentOrigin = new URL(script.src).origin;
-  const send = (type, detail = {}) => window.parent.postMessage({ scope: 'dialogue-review', channel, type, ...detail }, parentOrigin);
   const rect = el => {
     const r = el.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height };
@@ -27,7 +22,7 @@
   };
   const usable = el => el instanceof Element && !['SCRIPT', 'STYLE', 'LINK', 'META'].includes(el.tagName)
     && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
-  function root() {
+  function root(usableElement = usable) {
     // Explicit annotation wins. Known prototype/device roots come before generic
     // app/page wrappers so a full-viewport stage/backdrop is not mistaken for the
     // reviewable prototype UI. Landline uses .stage > .landline, with the stage
@@ -35,21 +30,49 @@
     // Otherwise use a visible app root, then the sole meaningful body child.
     // Multiple-root documents use their viewport origin.
     for (const selector of ['[data-dialogue-root]', '.landline-device', '.landline', '#app', '#root', '.app', 'main']) {
-      const named = document.querySelector(selector); if (usable(named)) return named;
+      const named = document.querySelector(selector); if (usableElement(named)) return named;
     }
-    const children = [...(document.body?.children || [])].filter(usable);
+    const children = [...(document.body?.children || [])].filter(usableElement);
     return children.length === 1 ? children[0] : null;
   }
-  function isolatedComponent(el) {
+  function isolatedComponent(el, usableElement = usable) {
     if (!el) return false;
     if (el.matches('[data-dialogue-root], .landline-device, .landline')) return true;
     if (document.documentElement.scrollHeight > innerHeight + 1 || document.documentElement.scrollWidth > innerWidth + 1) return false;
     // A page landmark can have siblings such as a header or footer. Never clip those away.
     for (let node = el; node && node !== document.body; node = node.parentElement) {
-      if ([...node.parentElement.children].some(sibling => sibling !== node && usable(sibling))) return false;
+      if ([...node.parentElement.children].some(sibling => sibling !== node && usableElement(sibling))) return false;
     }
     return true;
   }
+  // Capture a centred prototype (including a small shadow gutter) while
+  // leaving a full page at its normal viewport. Return only inert metadata.
+  function thumbnail(findRoot, isIsolated, isUsable) {
+    const background = [document.body, document.documentElement].map(el => getComputedStyle(el).backgroundColor)
+      .find(color => /^rgb\(\d{1,3}, \d{1,3}, \d{1,3}\)$/.test(color));
+    const rgb = background?.match(/\d+/g);
+    const cover = rgb ? '#' + rgb.map(n => Number(n).toString(16).padStart(2, '0')).join('') : null;
+    const el = findRoot(isUsable);
+    const r = el?.getBoundingClientRect();
+    if (!r || !isIsolated(el, isUsable) ||
+        r.width >= innerWidth - 2 && r.height >= innerHeight - 2) return { cover };
+    if (r.top < -1 || r.left < -1 || r.bottom > innerHeight + 1 || r.right > innerWidth + 1)
+      return { cover };
+    const gap = getComputedStyle(el).boxShadow === 'none' ? 0 : 12;
+    const x = Math.max(0, Math.floor(r.left - gap)), y = Math.max(0, Math.floor(r.top - gap));
+    const width = Math.min(innerWidth, Math.ceil(r.right + gap)) - x;
+    const height = Math.min(innerHeight, Math.ceil(r.bottom + gap)) - y;
+    return { cover, clip: { x: x + scrollX, y: y + scrollY, width, height, scale: 1 } };
+  }
+  if (typeof module === 'object' && module.exports) {
+    module.exports = { thumbnail, root, isolatedComponent, usable };
+    return;
+  }
+  const script = document.currentScript;
+  const channel = script?.dataset.reviewChannel;
+  if (!/^[a-f0-9]{32}$/.test(channel || '') || window.parent === window) return;
+  const parentOrigin = new URL(script.src).origin;
+  const send = (type, detail = {}) => window.parent.postMessage({ scope: 'dialogue-review', channel, type, ...detail }, parentOrigin);
   function layout() {
     const el = root();
     send('layout', {
@@ -74,6 +97,19 @@
     }
     return parts.join(' > ').slice(0, 1000);
   }
+  function selectable(el) {
+    if (!usable(el) || el === document.documentElement || el === document.body) return false;
+    if (el.matches('button,a[href],input,select,textarea,label,summary,img,svg,video,canvas,[role=button],[role=link]'))
+      return true;
+    const surface = root();
+    if (surface && surface !== el && el.contains(surface) && isolatedComponent(surface)) return false;
+    const r = el.getBoundingClientRect();
+    const documentHeight = document.documentElement.scrollHeight;
+    // A page-sized wrapper is a backdrop even when it carries a fill or text
+    // in its children. Smaller cards, sections and panels remain selectable.
+    return !(r.left <= 1 && r.right >= innerWidth - 1 &&
+      r.top + scrollY <= 1 && r.bottom + scrollY >= documentHeight - 1);
+  }
   addEventListener('message', event => {
     const m = event.data;
     if (event.source !== parent || event.origin !== parentOrigin || m?.scope !== 'dialogue-review' || m.channel !== channel) return;
@@ -83,7 +119,10 @@
     const hit = document.elementFromPoint(m.x, m.y);
     const semantic = m.action === 'arrow' && hit?.closest('h1,h2,h3,h4,h5,h6,button,a,label,input,textarea,[role=button],[role=heading]');
     const el = semantic || hit;
-    if (!usable(el)) return;
+    if (m.action === 'arrow' ? !usable(el) : !selectable(el)) {
+      send('selection', { action: m.action, requestId: m.requestId, selection: null });
+      return;
+    }
     // No input values, HTML source, cookies, or storage are included in a selection.
     send('selection', { action: m.action, requestId: m.requestId, selection: {
       rect: rect(el), selector: selectorFor(el), tag: el.localName,

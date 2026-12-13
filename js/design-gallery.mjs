@@ -35,6 +35,7 @@ async function load() {
   $('.design-empty').hidden = projects.length !== 0;
   for (const p of [...projects].sort((a, b) => b.editedAt.localeCompare(a.editedAt))) {
     const cover = node('div', { className: 'design-cover' });
+    if (/^#[a-f0-9]{6}$/i.test(p.thumbnailBackground || '')) cover.style.backgroundColor = p.thumbnailBackground;
     if (p.thumbnail) cover.append(node('img', { className: 'design-thumbnail', src: p.thumbnail, alt: '' }));
     if (p.type) cover.append(node('span', { className: 'design-type', textContent: p.type }));
     cover.append(node('span', { className: 'design-creator' }, avatar(p.creator)));

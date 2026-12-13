@@ -333,9 +333,10 @@ class AgentAuth extends EventEmitter {
     return ['--config', this.configPath, '--no-session', '--no-skills', '--no-rules', '--no-title', ...this.ompArgs(model)];
   }
 
-  async check({ force = false } = {}) {
+  async check({ force = false, onValidation } = {}) {
     await this.changes?.catch(() => {});
     if (!force && this.last?.ready && Date.now() - Date.parse(this.last.checkedAt) < READY_TTL_MS) return this.last;
+    if (!this.disconnected && this.model) onValidation?.();
     if (this.inflight) return this.inflight;
     this.inflight = this.probe()
       .then((result) => {
@@ -348,6 +349,13 @@ class AgentAuth extends EventEmitter {
         this.inflight = null;
       });
     return this.inflight;
+  }
+
+  noteRequestResult(model, readiness, connected) {
+    if (!readiness?.ready || this.last !== readiness || this.model !== model || this.disconnected) return;
+    this.last = connected
+      ? { ...readiness, checkedAt: new Date().toISOString() }
+      : { ready: false, reason: 'rejected', detail: 'Reconnect your model in Settings.', model, checkedAt: new Date().toISOString() };
   }
 
   // Run omp in an empty directory so no project `.env` leaks into the

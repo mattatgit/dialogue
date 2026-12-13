@@ -36,7 +36,7 @@ async function previewBrowser(runtime,dir,attribution={},signal) {
     await call('Page.enable',{},sessionId);await call('Runtime.enable',{},sessionId);await call('Network.enable',{},sessionId);
     await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1024,deviceScaleFactor:1,mobile:false},sessionId);
     const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},sessionId);if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
-    return {child,events,evaluate,call:(method,params)=>call(method,params,sessionId),navigate:url=>call('Page.navigate',{url},sessionId),screenshot:async file=>{const r=await call('Page.captureScreenshot',{format:'png'},sessionId);await require('node:fs/promises').writeFile(file,Buffer.from(r.data,'base64'));},close};
+    return {child,events,evaluate,call:(method,params)=>call(method,params,sessionId),navigate:url=>call('Page.navigate',{url},sessionId),screenshot:async (file, clip)=>{const r=await call('Page.captureScreenshot',{format:'png', ...(clip && { clip })},sessionId);await require('node:fs/promises').writeFile(file,Buffer.from(r.data,'base64'));},close};
   } catch (error) {
     await close();
     throw error;

@@ -50,7 +50,8 @@ async function readReply(file, state = 'complete') {
     const value = JSON.parse((await readProjectFile(path.dirname(file), file, 256 * 1024)).toString('utf8'));
     if (state === 'failure') {
       if (value.state !== 'failed') return null;
-      return Object.hasOwn(providerErrors,value.code) ? providerErrors[value.code] : providerErrors.provider;
+      const code = Object.hasOwn(providerErrors, value.code) ? value.code : 'provider';
+      return { code, message: providerErrors[code] };
     }
     if (value.state !== state || typeof value.text !== 'string' || value.text.length > REPLY_LIMIT || /[\u0000-\u0008\u000b-\u001f]/.test(value.text)) return null;
     return { text: value.text, truncated: value.truncated === true };

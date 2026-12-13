@@ -156,3 +156,34 @@ test('Mac sign-in closes cancelled and expired attempts, opens once and ignores 
   assert.equal(auth.model,'old/selected');
   assert.deepEqual(launches,['https://example.test/fail','https://example.test/abandoned','https://example.test/retry']);
 });
+
+test('request readiness announces validation only when it runs and records confirmed provider outcomes', async () => {
+  const agent = Object.create(AgentAuth.prototype);
+  agent.model = 'fixture/model';
+  let probes = 0, announcements = 0;
+  agent.probe = async () => {
+    probes++;
+    return { ready: true, model: agent.model, checkedAt: new Date().toISOString() };
+  };
+  const check = () => agent.check({ onValidation: () => { announcements++; } });
+  const first = await check();
+  assert.deepEqual([probes, announcements], [1, 1]);
+  assert.equal(await check(), first);
+  assert.deepEqual([probes, announcements], [1, 1]);
+
+  first.checkedAt = '2000-01-01';
+  agent.noteRequestResult(agent.model, first, true);
+  const refreshed = await check();
+  assert.deepEqual([probes, announcements], [1, 1]);
+  assert.notEqual(refreshed.checkedAt, first.checkedAt);
+
+  agent.noteRequestResult(agent.model, refreshed, false);
+  assert.equal(agent.status().reason, 'rejected');
+  await check();
+  assert.deepEqual([probes, announcements], [2, 2]);
+
+  agent.disconnected = true;
+  agent.last = null;
+  await check();
+  assert.equal(announcements, 2);
+});

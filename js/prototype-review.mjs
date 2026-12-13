@@ -39,7 +39,7 @@ let toastTimer, hoverPending = false, annotationFigmaUrl = null;
 let viewedSnapshot = null, attachedFiles = [], submitting = false, addingFiles = false, followsLatest = true, toolChosen = false;
 const messageScroll = $('.conversation-messages');
 let channel = '', bridgeReady = false, probeId = 0, selectedProbe = 0, arrowProbe = null;
-let layoutFallbackTimer;
+let layoutFallbackTimer, hoverProbe = 0;
 let refreshTimer = null, activitySequence = 0, draftSelected = false, savingVersion = false, saveError = '';
 let saveConfirmed = false, saveConfirmationTimer = null;
 const completionTransitions = new Set();
@@ -109,16 +109,18 @@ function updateGeometry() {
   $('.review-tools').style.left = localDesign ? '50%' : `${prototypeCenterX}px`;
   const overlay = $('.review-grid');
   overlay.hidden = !grid.enabled;
+  overlay.dataset.style = localDesign ? grid.style : 'lines';
   overlay.style.setProperty('--grid-color', grid.color);
   overlay.style.setProperty('--grid-opacity', grid.opacity / 100);
-  overlay.style.setProperty('--grid-step', `${grid.size * geometry.scale}px`);
+  overlay.style.setProperty('--grid-step', `${(localDesign && grid.style === 'dots' ? 8 : grid.size) * geometry.scale}px`);
+  overlay.style.setProperty('--grid-dot-radius', `${0.85 * geometry.scale}px`);
   overlay.style.setProperty('--grid-x', `${geometry.gridX}px`);
   overlay.style.setProperty('--grid-y', `${geometry.gridY}px`);
   if (anchor) { drawAnchor(anchor); positionComposer(); }
 }
 function gridButton() {
   const button = $('[data-grid-toggle]'); button.setAttribute('aria-pressed', grid.enabled);
-  const label = `${grid.enabled ? 'Hide' : 'Show'} ${grid.size}pt grid`;
+  const label = `${grid.enabled ? 'Hide' : 'Show'} ${localDesign && grid.style === 'dots' ? '8pt dot' : grid.size + 'pt line'} grid`;
   button.title = label; button.setAttribute('aria-label', label);
 }
 function clearShapes() { shape.setAttribute('hidden', ''); arrow.setAttribute('hidden', ''); }
@@ -289,6 +291,7 @@ function probe(point, action) {
   }
   const id = ++probeId;
   if (action === 'select') selectedProbe = id;
+  if (action === 'hover') hoverProbe = id;
   sendBridge({ type: 'probe', action, x: point.x, y: point.y, requestId: id });
 }
 function formatTime(iso) {
@@ -392,12 +395,14 @@ function renderHistory() {
     const user = `<article class="conversation-message is-user" data-message-user="${esc(request.id)}"><header><span class="message-avatar" aria-hidden="true">${request.actor?.avatarUrl ? `<img class="message-user-photo" src="${esc(request.actor.avatarUrl)}" alt="">` : esc(initials)}</span><div><strong>${esc(name)}</strong> <time datetime="${esc(request.createdAt)}">${esc(formatTime(request.createdAt))}</time><div><span class="message-kind"${localDesign && label==='Prompt'?' hidden':''}>${label}</span></div></div></header><div class="message-body">${esc(request.displayFeedback || request.feedback)}</div>${figma}${files}</article>`;
     const busy = request.status === 'running';
     const snapshot = request.status === 'completed' && /^[a-f0-9]{40}$/.test(request.snapshotSha || '') ? request.snapshotSha : null;
-    const reply = busy ? request.workingDetail || 'Working on your request…' : request.status === 'failed' ? request.error || 'The request failed.' : localDesign && ['cancelled','stopped'].includes(request.status) ? 'Request stopped.' : request.reply || request.summary || 'The agent finished without a reply.';
+    const stopped = localDesign && (['cancelled','stopped'].includes(request.status) ||
+      /^Stopped by the project owner\.?$/.test(request.error || ''));
+    const reply = stopped ? 'Stopped by the project owner' : busy ? request.workingDetail || 'Working on your request…' : request.status === 'failed' ? request.error || 'The request failed.' : request.reply || request.summary || 'The agent finished without a reply.';
     const build = !localDesign && snapshot ? `<button type="button" class="message-view-build" data-preview-id="${snapshot}">View build<span aria-hidden="true"><img src="assets/conversation-build-arrow.svg" alt=""></span></button>` : '';
     const avatar = busy
       ? '<picture class="message-dialogue-avatar message-working-avatar" aria-hidden="true"><source media="(prefers-reduced-motion: reduce)" srcset="assets/history-wait-static.svg"><img src="assets/history-wait.svg" alt=""></picture>'
       : '<img class="message-dialogue-avatar" src="assets/conversation-dialogue.svg" alt="">';
-    const answer = `<article class="conversation-message is-dialogue ${busy ? 'is-working' : ''}" data-message-reply="${esc(request.id)}" aria-busy="${busy}"><header>${avatar}<div><strong>Dialogue</strong> <time datetime="${esc(request.finishedAt || request.createdAt)}">${esc(formatTime(request.finishedAt || request.createdAt))}</time><div>${build}</div></div></header><div class="message-body ${request.status === 'failed' ? 'activity-error' : ''}">${busy ? `<span role="status">${esc(reply)}</span><span data-live-reply>${esc(request.liveReply || '')}</span>` : replyMarkdown(reply)}</div>${request.replyTruncated ? '<p class="message-limit">Reply exceeded the display limit; ask for a shorter response or continue the discussion.</p>' : ''}</article>`;
+    const answer = `<article class="conversation-message is-dialogue ${busy ? 'is-working' : ''}" data-message-reply="${esc(request.id)}" aria-busy="${busy}"><header>${avatar}<div><strong>Dialogue</strong> <time datetime="${esc(request.finishedAt || request.createdAt)}">${esc(formatTime(request.finishedAt || request.createdAt))}</time><div>${build}</div></div></header><div class="message-body ${request.status === 'failed' && !stopped ? 'activity-error' : ''}">${busy ? `<span role="status">${esc(reply)}</span><span data-live-reply>${esc(request.liveReply || '')}</span>` : replyMarkdown(reply)}</div>${request.replyTruncated ? '<p class="message-limit">Reply exceeded the display limit; ask for a shorter response or continue the discussion.</p>' : ''}</article>`;
     return user + answer;
   }).join('');
   // Progress updates must not restart the existing SVG animation.
@@ -409,11 +414,22 @@ function renderHistory() {
     for (const request of requests.filter(r=>r.status==='failed')) {
       const card=cards.querySelector('[data-message-reply="'+CSS.escape(request.id)+'"]');
       if (!card) continue;
+      const actions = document.createElement('div');
+      actions.className = 'design-message-actions';
+      if (request.reconnect) {
+        const connect = document.createElement('a');
+        connect.href = '/settings.html#llm-connection';
+        connect.textContent = 'Reconnect model';
+        connect.className = 'design-retry';
+        actions.append(connect);
+      }
       const retry=document.createElement('button');retry.type='button';retry.textContent='Retry';retry.className='design-retry';
       retry.onclick=async()=>{ retry.disabled=true;
         try { const res=await fetch(designApi()+'/retry/'+request.id,{method:'POST'});const data=await res.json();if(!res.ok)throw Error(data.error);upsertRequest(data.request); }
         catch(error){toast(error.message);retry.disabled=false;}
-      };card.append(retry);
+      };
+      actions.append(retry);
+      card.append(actions);
     }
   }
   if (!ordered.length) cards.innerHTML = '<p class="conversation-empty">Ask a question, request a change, or select part of the prototype to start a conversation.</p>';
@@ -605,9 +621,11 @@ addEventListener('message', event => {
     }
   } else if (m.type === 'selection' && mode === 'comment' && tool === 'selection' && !anchor) {
     const selection = safeSelection(m.selection);
-    if (!selection) return;
-    if (m.action === 'select' && m.requestId === selectedProbe) openComment(selection);
-    else if (m.action === 'hover') drawAnchor(selection);
+    if (m.action === 'select' && m.requestId === selectedProbe && selection) openComment(selection);
+    else if (m.action === 'hover' && m.requestId === hoverProbe) {
+      if (selection) drawAnchor(selection);
+      else clearShapes();
+    }
   } else if (m.type === 'restart-shortcut' && mode === 'test' && !$('.review-share-dialog').open) restartPrototype();
 });
 $$('[data-mode-button]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.modeButton)));
@@ -734,8 +752,10 @@ hit.addEventListener('pointermove', event => {
       : { x: clamp(p.x, 0, viewport.width), y: clamp(p.y, 0, viewport.height) };
     drawAnchor(tool === 'arrow' ? { type: tool, start: drag.start, end: drag.end } : { type: tool, rect: rectFromPoints(drag.start, drag.end) });
   } else if (tool === 'selection' && inFrame(p) && !hoverPending) {
-    hoverPending = true; requestAnimationFrame(() => { hoverPending = false; probe(p, 'hover'); });
-  } else if (!inFrame(p)) clearShapes();
+    hoverPending = true;
+    probe(p, 'hover');
+    requestAnimationFrame(() => { hoverPending = false; });
+  } else if (!inFrame(p)) { hoverProbe = 0; clearShapes(); }
 });
 hit.addEventListener('pointerdown', event => {
   if (event.button !== 0 || !geometry || anchor || viewedSnapshot || !active?.terminal) return;
@@ -761,7 +781,7 @@ hit.addEventListener('pointerup', event => {
   openComment(tool === 'arrow' ? { type: tool, start: saved.start, end: saved.end } : { type: tool, rect: r });
 });
 hit.addEventListener('pointercancel', () => { drag = null; clearShapes(); });
-hit.addEventListener('pointerleave', () => { if (!drag && !anchor) clearShapes(); });
+hit.addEventListener('pointerleave', () => { hoverProbe = 0; if (!drag && !anchor) clearShapes(); });
 async function openCommit(sha, label = sha.slice(0,7)) {
   if (!active?.project?.slug || !/^[a-f0-9]{40}$/.test(sha)) return;
   try {

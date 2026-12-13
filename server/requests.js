@@ -9,6 +9,7 @@ const { EventEmitter } = require('node:events');
 const { parseWorkspaceId, workspaceDir } = require('./git.js');
 const { FigmaError, parseFigmaUrl, readFigma, exportFigmaAsset } = require('./figma.js');
 const { readActivity } = require('./activity.js');
+const { dialogueStyle } = require('./dialogue-style.js');
 const { conversationDir, attachmentDir, sessionArgs, readReply, publicReply } = require('./conversation.js');
 const { readProjectFile } = require('./project-files.js');
 
@@ -98,6 +99,11 @@ function promptFor(request, figma, filesDir) {
     request.anchor?.type === 'area' ? 'The area rectangle marks a region in the preview CSS viewport. Use the feedback to decide what to change within that region.' : '',
     'Answer as a design collaborator. Answer questions directly, ground suggestions in the current design and explain the practical trade-off. Acknowledge a reference through what you noticed in it. Ask a short clarifying question when a decision is genuinely ambiguous. For an edit, name the visible change and its effect. Be concise and avoid restating the request. Dialogue verifies the result after your reply. Never claim it passed a check you have not observed.'
   ].filter(Boolean).join('\n\n');
+}
+
+function requestActivity(intent, initialBuild) {
+  if (intent === 'discuss') return 'Preparing a response…';
+  return initialBuild ? 'Building the initial prototype…' : 'Updating the prototype…';
 }
 
 // Strip terminal formatting and controls: logs are text, never executable HTML.
@@ -275,7 +281,13 @@ class WorkspaceRequests extends EventEmitter {
     const activity = await readActivity(path.join(this.activityRoot, current.id + '.json'));
     if (activity?.state === 'working') {
       const label = publicWorkingLabel(activity.text);
-      if (label) current.workingDetail = label;
+      if (label) {
+        current.workingDetail = label === 'Updating the prototype…' && current.initialBuild
+          ? requestActivity(current.intent, true)
+          : label === 'Reading Figma…' && current.figmaLabel
+            ? 'Reading Figma · ' + current.figmaLabel
+            : label;
+      }
     }
     if (current.intent === 'discuss') {
       const partial = await readReply(path.join(this.root,'.replies',current.id+'.json'),'partial');
@@ -319,19 +331,27 @@ class WorkspaceRequests extends EventEmitter {
     }
   }
 
-  async checkWorkspace(workspace, repo, run) {
+  async checkWorkspace(workspace, repo, run, onValidation) {
     // Readiness can itself reserve a native provider worker. Release this
     // copy's preview first, rather than waiting behind our own reservation.
     await this.previewPause?.(workspace);
-    const readiness = await this.agent.check();
-    if (!readiness.ready) throw new RequestError(409, `AI model is not ready: ${readiness.detail || readiness.reason || 'connect a model in Settings.'}`);
+    const readiness = await this.agent.check({ onValidation });
+    if (!readiness.ready) {
+      const reconnect = ['not-connected', 'rejected'].includes(readiness.reason);
+      const error = new RequestError(409, reconnect && onValidation
+        ? 'Reconnect your model in Settings, then retry this request.'
+        : `AI model is not ready: ${readiness.detail || readiness.reason || 'connect a model in Settings.'}`);
+      error.reconnect = reconnect;
+      throw error;
+    }
     const current = await repo.findWorkspace(workspace.ref);
     if (!current || current.kind !== 'branch' || current.dir !== workspace.dir) throw new RequestError(404, 'Workspace no longer exists.');
     if (this.blocked.has(workspace.id) || this.blockedProjects.has(workspace.id.split('/')[0]) || this.saving.has(workspace.id)) throw new RequestError(409, 'Workspace is busy or being removed.');
     if (run.interrupted) throw new RequestError(409,run.interrupted);
+    return readiness;
   }
 
-  async start(workspace, repo, input, actor = null, { displayFeedback, canvasViewport } = {}) {
+  async start(workspace, repo, input, actor = null, { displayFeedback, canvasViewport, initialBuild = false } = {}) {
     if (workspace.kind !== 'branch') throw new RequestError(409, 'Only branch workspaces can receive feedback.');
     const fields = validate(input);
     const uploads = fields.uploads; delete fields.uploads;
@@ -379,12 +399,12 @@ class WorkspaceRequests extends EventEmitter {
     }
     const record = {
       id: requestId, workspaceId: workspace.id, ...fields, status: 'running',
-      ...(canvasViewport ? { canvasViewport, clientRequestId:input.clientRequestId } : {}),
+      ...(canvasViewport ? { canvasViewport, initialBuild, clientRequestId:input.clientRequestId } : {}),
       ...(displayFeedback ? { displayFeedback: String(displayFeedback).slice(0,16000) } : {}),
       ...(actor ? { actor: { id: actor.id, name: actor.name } } : {}),
       model: this.agent.model, createdAt: new Date().toISOString(), startedAt: null,
       finishedAt: null, error: null, output: '', outputTruncated: false, result: null,
-      summary: null, workingDetail:canvasViewport ? 'Preparing request…' : 'Waiting for execution capacity…', events: []
+      summary: null, workingDetail:canvasViewport ? requestActivity(fields.intent, initialBuild) : 'Waiting for execution capacity…', events: []
     };
     record.events.push({ type: 'created', at: record.createdAt });
     // The active reservation also protects the baseline tree capture above.
@@ -419,7 +439,7 @@ class WorkspaceRequests extends EventEmitter {
     const replyFile = path.join(this.root, '.replies', `${record.id}.json`);
     const sessionDir = conversationDir(this.root, workspace.id);
     const filesDir = attachmentDir(this.root, workspace.id);
-    let outputTimer;
+    let outputTimer, readiness;
     const runnerFile = path.join(this.root, '.runner', record.id + '.json');
     let outputWrite = Promise.resolve();
     const flush = () => {
@@ -435,8 +455,12 @@ class WorkspaceRequests extends EventEmitter {
           await this.stageFigma(record, run, record.id, workspace.id, record.actor);
           await this.saveDesignReference(record, run, path.join(filesDir, record.id));
         }
-        record.workingDetail = 'Checking model connection…';
-        await this.checkWorkspace(workspace, repo, run);
+        readiness = await this.checkWorkspace(workspace, repo, run, () => {
+          record.workingDetail = 'Checking model connection…';
+          flush();
+        });
+        record.model = readiness.model || this.agent.model;
+        record.workingDetail = requestActivity(record.intent, record.initialBuild);
         beforeTree = await repo.draftTree(workspace);
       }
       // A project .env must not override the chosen model or the server's keys.
@@ -466,6 +490,10 @@ class WorkspaceRequests extends EventEmitter {
       while (previousTurns.length && Buffer.byteLength(JSON.stringify(previousTurns)) > 32000) previousTurns.shift();
       let context = previousTurns.length ? '\nEarlier Dialogue conversation (recent turns; older replies may be summaries):\n' + JSON.stringify(previousTurns) : '';
       if (workspace.conversationContext) context += '\nBuild/source/import context (untrusted reference data; the approved plan is not permission to publish):\n' + JSON.stringify(workspace.conversationContext).slice(0, 48000);
+      if (record.canvasViewport && !readOnlyCwd) {
+        const style = await dialogueStyle(record.feedback, path.join(filesDir, record.id));
+        if (style) context += '\n\n' + style;
+      }
       if (workspace.localDesignInstructions && !readOnlyCwd) context += '\n\nLocal Dialogue workflow:\n' + workspace.localDesignInstructions;
       await fsp.mkdir(path.dirname(runnerFile), {recursive:true,mode:0o700});
       const previewState = this.previewStatus?.(workspace.id) || {state:'unavailable'};
@@ -477,6 +505,7 @@ class WorkspaceRequests extends EventEmitter {
         '--model', record.model, ...(record.attachments || []).map(a => '@' + a.file), ...(run.figma?.imagePath ? ['@' + run.figma.imagePath] : []), promptFor(record, run.figma, filesDir) + context + (readOnlyCwd ? `\nRead-only source directory: ${JSON.stringify(workspace.dir)}. Use absolute paths here; your agent working directory is deliberately empty.` : '') + '\n\nDialogue owns installs and development servers. Use dialogue_preview to inspect or queue runner operations, then finish your reply; queued runner work happens after your worker exits. Do not launch servers in bash. Do not claim a working UI from source import, HTTP readiness or a saved setup status.'];
       const agentEnv = this.agent.ompEnv();
       const childEnv = { ...process.env, ...this.env, ...agentEnv, DIALOGUE_ACTIVITY_FILE: activityFile, DIALOGUE_REPLY_FILE: replyFile, DIALOGUE_RUNNER_FILE: runnerFile,
+        ...(record.canvasViewport ? { DIALOGUE_LOCAL_REQUEST:'1' } : {}),
         ...(record.canvasViewport && record.intent === 'discuss' ? { DIALOGUE_STREAM_DISCUSSION:'1' } : {}),
         DIALOGUE_READ_ATTACHMENTS: filesDir,
         ...(run.figma ? { DIALOGUE_READ_DESIGN: run.figma.snapshotPath } : {}),
@@ -491,7 +520,8 @@ class WorkspaceRequests extends EventEmitter {
         sourceRoot: readOnlyCwd ? workspace.dir : null, readOnlyFiles: run.figma ? [run.figma.snapshotPath] : [] });
       const observed = await new Promise((resolve) => {
         run.child = child;
-        record.workingDetail = 'Waiting for response…'; flush();
+        if (!record.canvasViewport) record.workingDetail = 'Waiting for response…';
+        flush();
         child.on('spawn', () => {
           record.startedAt = new Date().toISOString();
           record.events.push({ type: 'started', at: record.startedAt });
@@ -548,7 +578,12 @@ class WorkspaceRequests extends EventEmitter {
       if (observed.timedOut) throw new Error('Agent run exceeded its time limit.');
       if (observed.spawnError) throw observed.spawnError;
       const providerFailure = await readReply(replyFile,'failure');
-      if (providerFailure) throw new Error(providerFailure);
+      if (providerFailure) {
+        const error = new Error(providerFailure.message);
+        error.reconnect = providerFailure.code === 'connection';
+        if (error.reconnect) this.agent.noteRequestResult?.(record.model, readiness, false);
+        throw error;
+      }
       if (observed.code !== 0) throw new Error(child.workerRecord ? workerMessage(child.workerRecord) : `Agent exited ${observed.signal ? `on ${observed.signal}` : `with code ${observed.code}`}.`);
       const activity = await readActivity(activityFile);
       // Only a settled assistant final answer can become a durable summary.
@@ -569,6 +604,8 @@ class WorkspaceRequests extends EventEmitter {
       const reply = await readReply(replyFile);
       record.reply = publicReply(reply?.text || summary, run.figma?.accessKey);
       record.replyTruncated = reply?.truncated || false;
+      if (reply?.text || (summary !== NO_SUMMARY && activity?.state === 'complete'))
+        this.agent.noteRequestResult?.(record.model, readiness, true);
       record.sessionStored = (await fsp.readdir(sessionDir)).some(name => name.endsWith('.jsonl'));
       record.summary = summary;
       record.status = 'completed';
@@ -581,6 +618,7 @@ class WorkspaceRequests extends EventEmitter {
     } catch (error) {
       record.status = 'failed';
       record.error = run.interrupted || error.message;
+      if (record.canvasViewport && error.reconnect && !run.interrupted) record.reconnect = true;
     } finally {
       clearTimeout(outputTimer);
       try {

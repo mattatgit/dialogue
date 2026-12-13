@@ -186,6 +186,30 @@ test(
     assert.equal(await visible('.review-tools'), false);
     await click('[data-mode-button=comment]');
     await wait(() => visible('[data-tool=area]'), 'Build tools');
+    await click('[data-tool=selection]');
+    const canvasPoint = (x, y) => evaluate(`(()=>{const f=document.querySelector('[data-review-frame]'),r=f.getBoundingClientRect();return {x:r.x+${x},y:r.y+${y}}})()`);
+    const selectAt = async (x, y) => {
+      const point = await canvasPoint(x,y);
+      await c.call('Input.dispatchMouseEvent',{type:'mouseMoved', ...point});
+      await c.call('Input.dispatchMouseEvent',{type:'mousePressed', ...point, button:'left', buttons:1,clickCount:1});
+      await c.call('Input.dispatchMouseEvent',{type:'mouseReleased', ...point, button:'left', buttons:0,clickCount:1});
+    };
+    await selectAt(60, 80);
+    await wait(() => visible('[data-annotation-form]'), 'heading selection');
+    await click('[data-close-comment]');
+    const noTarget = await evaluate(`(()=>{
+      window.blankSelection = false;
+      addEventListener('message', ({data}) => {
+        if (data?.scope === 'dialogue-review' && data.type === 'selection' && data.action === 'select' && data.selection === null)
+          window.blankSelection = true;
+      });
+      return true;
+    })()`);
+    assert.equal(noTarget, true);
+    await selectAt(4, 180);
+    await wait(() => evaluate('window.blankSelection'), 'blank viewport reports no selection');
+    assert.equal(await visible('[data-annotation-form]'), false);
+    assert.equal(await visible('[data-selection-rect]'), false);
     await click('[data-tool=arrow]');
     await evaluate("(()=>{const z=document.querySelector('[aria-label=\"Preview zoom\"]');z.value='0.75';z.dispatchEvent(new Event('change'))})()");
     // The fixture's heading occupies y=60–100 CSS px. Resolve the pointer
@@ -317,7 +341,14 @@ test(
       ['rgb(250, 250, 250)', 'rgb(238, 248, 252)']);
     await click('[data-stop-request]');
     await wait(() => visible('.design-retry'), 'cancelled request');
-    await click('.design-retry');
+    const stopped = await evaluate(`(() => {
+      const retry = document.querySelector('button.design-retry');
+      const body = retry.closest('article').querySelector('.message-body');
+      return { text: body.textContent.trim(), error: body.classList.contains('activity-error'),
+        align: getComputedStyle(retry.parentElement).justifyContent, background: getComputedStyle(retry).backgroundColor };
+    })()`);
+    assert.deepEqual(stopped, {text:'Stopped by the project owner', error:false, align:'flex-end', background:'rgba(0, 0, 0, 0)'});
+    await click('button.design-retry');
     await wait(async () => {
       const records = (await s.call(base + '/conversation')).requests;
       return records.at(-1).status === 'completed' && records.length === 4;

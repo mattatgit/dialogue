@@ -75,7 +75,8 @@ export default function (pi) {
     pending = pending.catch(() => {}).then(() => writeActivity(file, state, text));
     return pending;
   };
-  pi.on('agent_start', () => publish('working', 'Waiting for response…'));
+  const local = process.env.DIALOGUE_LOCAL_REQUEST === '1';
+  if (!local) pi.on('agent_start', () => publish('working', 'Waiting for response…'));
   pi.on('message_update', event => {
     const type = event.assistantMessageEvent?.type;
     if (type === 'thinking_start' || type === 'thinking_delta') return publish('working','Thinking…');
@@ -103,9 +104,7 @@ export default function (pi) {
       return publish('complete', finalSentence([event.message]));
     }
   });
-  pi.on('turn_start', () => {
-    return publish('working', 'Waiting for response…');
-  });
+  if (!local) pi.on('turn_start', () => publish('working', 'Waiting for response…'));
   pi.on('agent_end', (event) => {
     if (!event.willContinue) return publish('complete', finalSentence(event.messages));
   });

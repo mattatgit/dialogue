@@ -9,6 +9,8 @@ const { outputTarget, copyBrowserOutput } = require('./browser-output.js');
 const { readProjectFile } = require('./project-files.js');
 const { previewBrowser, until } = require('./browser-driver.js');
 
+const { thumbnail, root, isolatedComponent, usable } = require('../js/prototype-review-bridge.js');
+
 const { desktopViewport } = require('../js/design-viewport.mjs');
 
 async function git(dir, args, env = {}) {
@@ -152,13 +154,15 @@ async function verifyRevision(service, project, repo, rev, signal, phase) {
     )
       throw Error('This checkpoint did not render successfully.');
     const previewTitle = String(await browser.evaluate("String(document.querySelector('h1')?.innerText || document.title || '').trim().slice(0,80)")).replace(/\s+/g, ' ').trim();
-    await browser.screenshot(path.join(destination, 'thumbnail.png'));
+    const framing = await browser.evaluate(`(${thumbnail})(${root}, ${isolatedComponent}, ${usable})`);
+    await browser.screenshot(path.join(destination, 'thumbnail.png'), framing.clip);
     let classification = null;
     try {
       const meta = JSON.parse(await readProjectFile(dir, path.join(dir, '.dialogue', 'project.json'), 4096));
       if (['Website', 'Prototype'].includes(meta.type)) classification = meta.type;
     } catch {}
     return { state: 'verified', previewTitle, browserOutput: hasOutput, entry: recipe.entry, classification,
+      thumbnailBackground: framing.cover,
       verificationViewport, fixedViewport: recipe.viewport || null };
   } finally {
     signal?.removeEventListener('abort', cancelRunner);

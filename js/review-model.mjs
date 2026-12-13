@@ -23,6 +23,7 @@ export function placeComment(target, bounds, width, height, toolbar) {
 export function gridSettings(value = {}) {
   return {
     enabled: value.enabled === true,
+    style: value.style === 'lines' ? 'lines' : 'dots',
     size: Math.round(clamp(value.size != null && Number.isFinite(Number(value.size)) ? value.size : 8, 2, 64)),
     color: /^#[0-9a-f]{6}$/i.test(value.color || '') ? value.color.toUpperCase() : GRID_DEFAULTS.color,
     opacity: Math.round(clamp(value.opacity != null && Number.isFinite(Number(value.opacity)) ? value.opacity : 50, 0, 100))

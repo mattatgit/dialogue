@@ -40,6 +40,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var startupTimeout: Timer?
     private let bundle = Bundle.main
     private var version: String { bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as! String }
+    private var buildNumber: String { bundle.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "" }
     #if DIALOGUE_WORKSPACE_PILOT
     private let workspaceWorld = WKContentWorld.world(name:"DialogueWorkspaceSettings")
     private var entryURL:URL { bundle.resourceURL!.appendingPathComponent("WorkspaceEntry/workspace-entry.html").resolvingSymlinksInPath().standardizedFileURL }
@@ -421,7 +422,7 @@ final class DialogueApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         do { try supplyFigmaToken(figmaStore.saved() ?? "") }
         catch { figmaStatus = "Keychain could not supply your Figma token. Open Settings to reconnect." }
         // Presentation data is injected only into the application main frame.
-        let js = "if(location.origin === " + jsString(ready.origin) + "){window.dialogueAppVersion=" + jsString(version) + ";}"
+        let js = "if(location.origin === " + jsString(ready.origin) + "){window.dialogueAppVersion=" + jsString(version) + ";window.dialogueAppBuild=" + jsString(buildNumber) + ";}"
         view.configuration.userContentController.addUserScript(WKUserScript(source:js,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         view.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self] in
             self?.view.load(URLRequest(url:url.appendingPathComponent("projects.html")))

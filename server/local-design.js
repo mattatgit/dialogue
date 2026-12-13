@@ -262,7 +262,7 @@ class LocalDesign {
       (!later
         ? ' From the initial request, write {"type":"Prototype"} or {"type":"Website"} in .dialogue/project.json.'
         : '');
-    return this.requests.start(work, repo, { ...input, feedback, intent: designIntent(feedback, input.intent) }, identity.user, { canvasViewport: canvas });
+    return this.requests.start(work, repo, { ...input, feedback, intent: designIntent(feedback, input.intent) }, identity.user, { canvasViewport: canvas, initialBuild: !b.latest });
   }
   async restore(b, id, canvasViewport) {
     const chosen = b.history.find((r) => r.id === id);
@@ -290,6 +290,7 @@ class LocalDesign {
       editedAt: b.history.at(-1)?.at || b.createdAt,
       latest: b.latest,
       passive: !!latest?.browserOutput,
+      thumbnailBackground: latest?.thumbnailBackground || null,
       thumbnail: b.latest ? '/api/design/projects/' + b.id + '/thumbnail/' + b.latest : null,
       canDuplicate: !!latest,
       ...(owner && {
@@ -327,6 +328,7 @@ class LocalDesign {
       workingDetail: r.workingDetail,
       liveReply: !r.finishedAt ? r.liveReply : undefined,
       error: r.error,
+      reconnect: r.reconnect === true,
       attachments: r.attachments?.map((f) => ({ name: f.name, size: f.size }))
     }));
   }

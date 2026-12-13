@@ -322,6 +322,11 @@ async function init() {
     }
     const updateRow=window.dialogueAppVersion ? (await import('./mac-update.mjs')).updateRow(make) : make('div',{className:'settings-row-card'},make('span',{textContent:'Dialogue '+version+' is installed'}),make('button',{type:'button',disabled:true,textContent:'Update unavailable'}));
     const section=make('section',{className:'settings-section',id:'app'},make('h2',{textContent:'App'}),updateRow);
+    if (window.dialogueAppBuild) {
+      section.append(make('div',{className:'settings-row-card'},
+        make('span',{textContent:'Installed version'}),
+        make('span',{textContent:version+' (build '+window.dialogueAppBuild+')'})));
+    }
     $('#members').before(section);
     if(location.hash==='#app')requestAnimationFrame(()=>section.scrollIntoView({block:'center'}));
     const invite=make('div',{className:'settings-row-card settings-member design-invite-row'},

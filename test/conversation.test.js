@@ -67,10 +67,10 @@ test('provider errors and streamed text expose only displayable content', async 
   t.after(() => fs.rm(root, {recursive:true, force:true}));
   const file = path.join(root,'reply.json');
   await fs.writeFile(file, JSON.stringify({state:'failed', code:'limit', error:'private provider payload'}));
-  assert.match(await readReply(file,'failure'), /usage limit/);
+  assert.match((await readReply(file,'failure')).message, /usage limit/);
   assert.equal(await readReply(file),null);
   await fs.writeFile(file, JSON.stringify({state:'failed', code:'constructor'}));
-  assert.equal(typeof await readReply(file,'failure'), 'string');
+  assert.equal((await readReply(file,'failure')).code, 'provider');
   const {publicReply} = require('../server/conversation.js');
   assert.equal(publicReply('Use figd_fixture or ?access=test-value or private-id', 'private-id'), 'Use [redacted] or ?access=[redacted] or [redacted]');
 });
