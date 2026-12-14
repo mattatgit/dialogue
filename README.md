@@ -1,3 +1,5 @@
+![Dialogue banner](assets/branding/Dialogue_banner.png)
+
 # Dialogue
 
 Dialogue is a collaborative workspace for designing and building interactive prototypes and websites with LLM assistance. Designed for designers rather than developers, Dialogue combines a live interactive canvas, visual commenting tools, a coding agent and project history in a single native macOS application.
