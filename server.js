@@ -528,7 +528,7 @@ async function serveAppFile(res, pathname, identity) {
   if (!stat?.isFile()) throw new HttpError(404, 'Not found.');
   // Local and hosted editors share the canvas markup. Select the local shell before
   // the browser parses the page, so its first paint uses the final stylesheet.
-  if (localV2 && ['design-projects.html', 'settings.html', 'workspace.html'].includes(top)) {
+  if (localV2 && ['design-projects.html', 'design-systems-v2.html', 'settings.html', 'workspace.html'].includes(top)) {
     let html = await fsp.readFile(absolute, 'utf8');
     if (top !== 'workspace.html') {
       const { pageNavigation } = await import('./js/design-navigation.mjs');
@@ -536,7 +536,8 @@ async function serveAppFile(res, pathname, identity) {
       // Use only the current member's bounded, saved PNG. The response is never cached.
       const saved = user.avatarUrl && accounts.db.prepare('SELECT png FROM avatars WHERE user_id=?').get(user.id);
       const image = saved ? Buffer.from(saved.png).toString('base64') : '';
-      const nav = pageNavigation(top === 'settings.html' ? 'settings' : 'projects', user, nativeVersion, image);
+      const page = { 'settings.html':'settings', 'design-systems-v2.html':'systems', 'design-projects.html':'projects' };
+      const nav = pageNavigation(page[top], user, nativeVersion, image);
       html = html.replace('<!-- local design navigation -->', () => nav);
     }
     if (top === 'settings.html') {
@@ -1128,7 +1129,10 @@ async function requestHandler(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed.');
     if ((url.pathname === '/' || url.pathname === '/index.html') && identity && url.searchParams.get('reauth') !== '1') { res.writeHead(302, { Location: '/projects.html' }); res.end(); return; }
     if (!/^\/(?:assets|css|js)\//.test(url.pathname) && !['/', '/index.html'].includes(url.pathname) && !identity) { res.writeHead(302, { Location: `/?next=${encodeURIComponent(url.pathname + url.search)}` }); res.end(); return; }
-    const designPages = {'/projects.html':'/design-projects.html'};
+    const designPages = {
+      '/projects.html':'/design-projects.html',
+      '/design-systems.html':'/design-systems-v2.html'
+    };
     await serveAppFile(res, (design && designPages[url.pathname]) || url.pathname, identity);
   } catch (error) {
     const known = error instanceof HttpError || error instanceof FigmaError || error instanceof RequestError || error instanceof AccountError || error instanceof WorkerError || error instanceof CatalogError || error instanceof ProjectError;

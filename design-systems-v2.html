@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" data-local-design="true">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Design systems · Dialogue</title>
+    <link rel="stylesheet" href="/css/dialogue.css" />
+    <link rel="stylesheet" href="/css/design-v2.css" />
+  </head>
+  <body class="design-gallery">
+    <header class="design-titlebar">
+      <button class="design-primary" type="button" disabled aria-describedby="design-system-status">Import</button>
+    </header>
+    <!-- local design navigation -->
+    <main class="design-surface" aria-label="Design systems">
+      <div class="design-empty">
+        <img src="/assets/empty-states/design-systems.png" alt="" width="176" height="176" />
+        <p id="design-system-status">Design system import is unavailable in this build</p>
+      </div>
+    </main>
+    <script type="module">
+      import { bindNavigationAccount } from '/js/design-shell.mjs';
+      bindNavigationAccount();
+    </script>
+  </body>
+</html>

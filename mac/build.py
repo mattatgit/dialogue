@@ -162,7 +162,7 @@ def build(args):
         executable.parent.mkdir(parents=True)
         code.mkdir(parents=True)
         for folder in ["assets","css","js","omp","server"]: shutil.copytree(ROOT/folder,code/folder)
-        for fn in ["server.js","design-projects.html","workspace.html","settings.html","index.html","package.json","package-lock.json","LICENSE"]:
+        for fn in ["server.js","design-projects.html","design-systems-v2.html","workspace.html","settings.html","index.html","package.json","package-lock.json","LICENSE"]:
             shutil.copy2(ROOT/fn,code/fn)
         (code/"mac").mkdir()
         shutil.copy2(ROOT/"mac/backend.cjs",code/"mac/backend.cjs")
