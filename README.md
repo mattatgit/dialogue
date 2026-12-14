@@ -1,122 +1,51 @@
 # Dialogue
 
-Dialogue is Idealogue's private catalogue, review and publishing tool for AI-assisted interface prototypes.
+Dialogue is a collaborative workspace for designing and building interactive prototypes and websites with LLM assistance. Designed for designers rather than developers, Dialogue combines a live interactive canvas, visual commenting tools, a coding agent and project history in a single native macOS application.
 
-The repository currently contains two layers of work:
+**Dialogue is currently in preview.** V2.1.8 is the latest internal test build for Apple Silicon Macs.
 
-1. the Figma-derived static interaction prototype, which remains the visual/interaction baseline; and
-2. a lightweight local functional build that is proving the real project → prototype → revision → LLM workflow before production infrastructure is chosen.
+## Features
 
-## Current functional state
+- Create interactive prototypes and websites through conversation.
+- Use Select, Area and Arrow tools to request changes directly on the canvas.
+- Attach images and Figma designs as references.
+- Connect a supported LLM provider and choose your preferred model.
+- Automatically retain project changes, conversations and build history.
+- Review and restore earlier versions of a prototype.
 
-Four lightweight milestones are now proven:
+## Installation
 
-1. real prototype import/viewing;
-2. external HTTP/API revision publishing;
-3. local MCP read/edit/publish flow;
-4. a real ChatGPT Business connection through Secure MCP Tunnel, including a visible model-authored revision.
+Dialogue requires an Apple Silicon Mac running macOS 26 or later.
 
-Verified with Landline on Matt's Mac:
+Open the current internal DMG installer, drag Dialogue into Applications and launch it. The application includes its own development and agent runtime.
 
-- Landline V22 imported through the Dialogue UI and ran correctly;
-- an external API client published V23;
-- the local MCP bridge inspected V23 and published V24 as a new immutable derived revision;
-- ChatGPT connected to Dialogue through the `Dialogue` Dev app, inspected V24 and published V25;
-- V25 changed only the requested main heading to “Landline Test V25”, appeared in Dialogue and ran correctly.
+Public installers are not yet available.
 
-The end-to-end path is therefore proven: ChatGPT → Secure MCP Tunnel → local Dialogue MCP server → immutable Dialogue revision.
+## Getting started
 
-The current engineering focus is making that setup repeatable for Matt and Saori, then refining Dialogue's context/tool model through further dogfooding.
+1. Create or join a workspace using a passkey.
+2. In Settings, connect your preferred LLM provider and select a model.
+3. Choose **Create** in Projects and describe what you want to build.
+4. Interact with your prototype, annotate its interface or request changes through conversation.
 
-## Run the lightweight local build
+Check for application updates in **Settings → App**.
 
-Requirements:
+## Architecture
 
-- macOS for the current development importer/tooling
-- Node.js 22 or newer
-- standard macOS `/usr/bin/unzip`
-- standard macOS `/usr/bin/zip` for derived MCP revisions
-- npm internet access when the MCP packages need to be installed
+Dialogue runs its coding agent, development tools and interactive previews locally on macOS. A remote workspace service supports account management and collaboration.
 
-Start Dialogue by double-clicking `Start Dialogue.command`, or run:
+Projects use Git-backed history internally, without requiring designers to manage repositories or commits. Agent requests are processed by the selected model provider.
 
-```text
-npm start
-```
+## Roadmap
 
-Then open:
+- Cross-device project synchronisation and team collaboration.
+- Security and reliability acceptance.
+- Share interactive prototypes through browser links.
+- Export prototypes and design context for implementation by external coding agents.
+- Signed and notarised macOS distribution.
 
-`http://127.0.0.1:4173`
+Dialogue V2 replaces the original hosted architecture. V1 is no longer under active development.
 
-Local application data and imported prototype files are stored in `.dialogue-data/`. That folder is deliberately excluded from Git.
+## Development
 
-See `docs/LOCAL_BUILD.md` for current local-build details and limitations.
-
-## LLM / MCP development path
-
-Dialogue owns project/prototype/revision state and exposes a provider-agnostic tool layer. The current local MCP adapter is `mcp-server.mjs`.
-
-Current tools include:
-
-- `list_projects`
-- `list_revisions`
-- `get_revision`
-- `list_revision_files`
-- `read_revision_file`
-- `publish_revision`
-
-`publish_revision` creates a new revision from an immutable base, applies bounded text edits, reuses unchanged assets, packages the complete result and sends it through Dialogue's existing revision-ingestion API.
-
-Matt's Idealogue ChatGPT Business workspace has now completed the first real custom-MCP write test: ChatGPT discovered Landline, inspected the latest revision and published V25 as a new immutable revision.
-
-Two macOS launchers are now included for the repeatable tunnel workflow:
-
-- `Setup Dialogue for ChatGPT.command` — one-time local setup/profile creation with the Runtime API key stored in macOS Keychain;
-- `Start Dialogue with ChatGPT.command` — starts Dialogue and the tunnel together and waits for control-plane readiness.
-
-See `docs/MCP.md` and `docs/API.md`.
-
-## Static design prototype
-
-The existing HTML files can still be opened directly in a browser without the local server. In that mode, Dialogue behaves as the original static interaction prototype and uses its mock Landline V19/V18 content.
-
-Current static prototype UI/interaction coverage includes:
-
-- mock sign-in
-- Projects and project detail views
-- New Project and Profile modals
-- image upload previews
-- modal motion/backdrop closing
-- prototype owner view
-- Share modal with copy interaction
-- Restart interaction and `R` shortcut
-- Settings skeleton
-- HTML/CSS-only public Share shell
-
-Inter Tight is the primary UI typeface. Figma-exported SVG/PNG assets are stored in `assets/`.
-
-## Project documentation
-
-- `CONTEXT.md` — `Load project context` loading instructions
-- `docs/CURRENT.md` — concise active state and next step
-- `docs/PRODUCT.md` — product purpose and planned capabilities
-- `docs/ARCHITECTURE.md` — current development and production architecture direction
-- `docs/DESIGN.md` — Figma source and UI conventions
-- `docs/DEVELOPMENT.md` — branches and development workflow
-- `docs/LOCAL_BUILD.md` — lightweight local functional build
-- `docs/API.md` — local application/API publishing contract
-- `docs/MCP.md` — MCP tool layer and LLM connection direction
-
-## Branches
-
-- `main` — stable/tested baseline and the normal starting point for new work
-- `feature/*` — short-lived focused branches created from `main` and merged back through pull requests
-- `develop` — temporary historical integration branch being retired after the current baseline promotion
-
-After the current baseline promotion is merged, new work should normally branch from `main`, be tested/reviewed in a pull request, and merge back to `main`.
-
-## Important
-
-GitHub is the source of truth for the Dialogue application source and durable project documentation. Imported user prototypes are runtime artifacts and should not be committed to this repository.
-
-Do not commit credentials, API keys, database secrets, environment files, `.dialogue-data/`, generated `node_modules/` or runtime logs.
+See the [macOS application documentation](https://github.com/mattatgit/dialogue/blob/codex/v2-main-consolidation/docs/MAC-APPLICATION.md) for technical architecture, packaging and development checks.
