@@ -1,6 +1,6 @@
 const entries = [
   ['projects', 'Projects', 'design-v2/projects.svg', '/projects.html'],
-  ['systems', 'Design systems', 'settings-v2/design-systems.svg', null],
+  ['systems', 'Design systems', 'settings-v2/design-systems.svg', '/design-systems.html'],
   ['settings', 'Settings', 'design-v2/settings.svg', '/settings.html'],
 ];
 
@@ -10,11 +10,8 @@ const escape = text => String(text).replace(/[&<>"']/g, c => ({
 
 export function navigationItems(current, compact = false) {
   return entries.map(([key, label, icon, url]) => {
-    const tag = url ? 'a' : 'button';
-    const action = url ? `href="${url}"` : 'type="button" disabled';
-    const title = url ? label : 'Design systems are unavailable in local V2.';
     const active = current === key ? ' aria-current="page"' : '';
-    return `<${tag} class="design-nav-item" ${action} title="${title}" aria-label="${label}"${active}><span class="design-nav-icon"><img src="/assets/${icon}" alt=""></span>${compact ? '' : `<span>${label}</span>`}</${tag}>`;
+    return `<a class="design-nav-item" href="${url}" title="${label}" aria-label="${label}"${active}><span class="design-nav-icon"><img src="/assets/${icon}" alt=""></span>${compact ? '' : `<span>${label}</span>`}</a>`;
   }).join('');
 }
 

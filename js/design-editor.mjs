@@ -11,7 +11,8 @@ const rail = $('.conversation-sidebar'),
   canvas = $('.review-canvas'),
   frame = $('[data-review-frame]'),
   host = $('[data-prototype-frame-shell]'),
-  state = $('[data-load-state]');
+  state = $('[data-load-state]'),
+  empty = $('[data-prototype-empty]');
 let project,
   inspecting = null,
   shown = '',
@@ -120,10 +121,17 @@ window.DialogueWorkspace = {
     return shown;
   }
 };
+function showPrototypeEmpty(visible) {
+  empty.hidden = !visible;
+  document.body.toggleAttribute('data-empty-prototype', visible);
+}
 async function preview(force = false) {
   const sequence = ++previewSequence;
   const result = await api(base + '/preview' + (inspecting ? '/' + inspecting : ''));
   if (sequence !== previewSequence) return;
+  const showEmpty = project.owner && project.trusted && !inspecting && !project.latest &&
+    !project.history?.length && !result.url && !result.hold;
+  showPrototypeEmpty(showEmpty);
   if (result.hold && shown && frame.dataset.revision === result.hold) {
     renewAt = Date.now() + 1500;
     return;
@@ -144,8 +152,8 @@ async function preview(force = false) {
     renewAt = 0;
     host.hidden = true;
     frame.removeAttribute('src');
-    state.textContent = result.message;
-    state.hidden = false;
+    state.textContent = showEmpty ? '' : result.message;
+    state.hidden = showEmpty;
   }
 }
 function notices() {
@@ -267,7 +275,10 @@ async function refresh(force = false) {
     title.textContent = project.name;
     document.title = project.name + ' · Dialogue';
     if (!previous || previous.trusted !== project.trusted || force) initMode();
-    if (!previous || previous.latest !== project.latest || force || (renewAt && Date.now() >= renewAt))
+    const initialStateChanged = !project.latest &&
+      previous?.history?.at(-1)?.state !== project.history?.at(-1)?.state;
+    if (!previous || previous.latest !== project.latest || previous.trusted !== project.trusted ||
+        initialStateChanged || force || (renewAt && Date.now() >= renewAt))
       await preview();
     notices();
     renderCheckpoints();
@@ -299,6 +310,7 @@ try {
   });
   window.addEventListener('pagehide', () => clearInterval(timer), { once: true });
 } catch (e) {
+  showPrototypeEmpty(false);
   state.hidden = false;
   state.textContent = e.message;
 }
